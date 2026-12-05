@@ -10,6 +10,7 @@ fn describe(r: &Report<'_>) -> String {
         Kind::RiscvImage => "RISC-V Linux kernel Image".to_string(),
         Kind::Fdt => "flattened devicetree blob".to_string(),
         Kind::Fit => "flattened image tree (FIT)".to_string(),
+        Kind::UImage => "U-Boot legacy uImage".to_string(),
         Kind::Elf => "ELF executable (vmlinux)".to_string(),
         Kind::Pe => "PE/COFF image (EFI)".to_string(),
         Kind::Compressed(c) => format!("compressed file ({c:?})"),

@@ -7,6 +7,7 @@ use crate::fit::Fit;
 use crate::payload::{Compression, Payload, sniff_wrapper};
 use crate::pe::PeHeader;
 use crate::riscv::RiscvHeader;
+use crate::uimage::UImageHeader;
 use crate::x86::X86Setup;
 
 /// What kind of kernel image a byte slice is.
@@ -29,6 +30,8 @@ pub enum Kind {
     Pe,
     /// A file that starts with a compression stream (`Image.gz`).
     Compressed(Compression),
+    /// A legacy U-Boot `uImage` (magic 0x27051956).
+    UImage,
     /// Nothing known matched.
     Unknown,
 }
@@ -76,6 +79,8 @@ pub struct Report<'a> {
     pub efi_stub: Option<PeHeader>,
     /// The located compressed payload (x86).
     pub payload: Option<Payload>,
+    /// The legacy U-Boot image header.
+    pub uimage: Option<UImageHeader>,
     /// The first error met while reading a header whose signature matched, if any. The report holds
     /// everything read before it.
     pub issue: Option<Error>,
@@ -95,6 +100,7 @@ impl Report<'_> {
             elf: None,
             efi_stub: None,
             payload: None,
+            uimage: None,
             issue: None,
         }
     }
@@ -147,6 +153,9 @@ pub fn identify(d: &[u8]) -> Report<'_> {
     }
     if d.starts_with(&FdtHeader::MAGIC.to_be_bytes()) {
         return fdt_report(d);
+    }
+    if UImageHeader::is_present(d) {
+        return uimage_report(d);
     }
     if let Some(p) = pe {
         let mut r = Report::empty(Kind::Pe);
@@ -249,6 +258,27 @@ fn elf_report(d: &[u8]) -> Report<'_> {
             r.bits = Some(h.bits);
             r.endian = Some(h.endian);
             r.elf = Some(h);
+        }
+        Err(e) => r.issue = Some(e),
+    }
+    r
+}
+
+fn uimage_report(d: &[u8]) -> Report<'_> {
+    let mut r = Report::empty(Kind::UImage);
+    match UImageHeader::parse(d) {
+        Ok(h) => {
+            let (arch, bits) = match h.arch {
+                2 => (Some(Arch::Arm), Some(32)),
+                3 => (Some(Arch::X86), Some(32)),
+                22 => (Some(Arch::Arm64), Some(64)),
+                24 => (Some(Arch::X86), Some(64)),
+                26 => (Some(Arch::RiscV), None),
+                _ => (None, None),
+            };
+            r.arch = arch;
+            r.bits = bits;
+            r.uimage = Some(h);
         }
         Err(e) => r.issue = Some(e),
     }

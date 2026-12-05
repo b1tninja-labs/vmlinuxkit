@@ -905,13 +905,7 @@ fn arm_zimage_magic() {
 #[ignore = "arm.zimage.table: not built (M7); the meaning of the extension table is not documented in anything read"]
 fn arm_zimage_table() {}
 
-#[test]
-#[ignore = "uimage.header: not built (M7)"]
-fn uimage_header() {}
-
-#[test]
-#[ignore = "uimage.codes: not built (M7)"]
-fn uimage_codes() {}
+// `uimage.header` and `uimage.codes` are built: their tests moved to `tests/uimage.rs`.
 
 #[test]
 #[ignore = "uimage.multi: not built (M7); blocked on a source (docs/sources.md)"]

@@ -378,9 +378,7 @@ fn ident_riscv() {
 #[ignore = "ident.arm-zimage: not built (M1); blocked on confirming the magic (row arm.zimage.magic)"]
 fn ident_arm_zimage() {}
 
-#[test]
-#[ignore = "ident.uimage: not built (M1)"]
-fn ident_uimage() {}
+// `ident.uimage` is built: its test lives in `tests/uimage.rs` beside the uImage fixture.
 
 fn dtb_fit() -> Vec<u8> {
     let t = node(

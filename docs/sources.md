@@ -159,6 +159,31 @@ Not read: `arch/x86/boot/tools/build.c` and `bootparam.h` (rate limited on the f
 distributions append `.sbat` to kernels older than v6.18; whether any kernel emits `.compat` entries with a version other
 than 1.
 
+## uImage re-verified (2026-12-05)
+
+The legacy header and the code tables behind `ident.uimage`, `uimage.header` and `uimage.codes` were re-read from primary
+text, not from the summarised page (`facts-boot` §7 matched on every point below, except where noted):
+
+- **U-Boot `include/image.h` at tag v2025.10** (<https://raw.githubusercontent.com/u-boot/u-boot/v2025.10/include/image.h>,
+  tag object 5588691f0bf8, fetched with `curl`): `IH_MAGIC 0x27051956`, `IH_NMLEN 32`, `struct legacy_img_hdr` ("all data in
+  network byte order"): `ih_magic`, `ih_hcrc`, `ih_time`, `ih_size`, `ih_load`, `ih_ep`, `ih_dcrc` as seven `uint32_t`
+  (offsets 0 to 27), then `ih_os`, `ih_arch`, `ih_type`, `ih_comp` as four `uint8_t` (28 to 31), then `ih_name[32]`: 64
+  bytes. The `IH_OS_*` enum counts 0 (`INVALID`) to 29 (`ELF`), `IH_ARCH_*` 0 to 26 (`RISCV`, `ARM64` is 22, no LoongArch),
+  `IH_TYPE_*` 0 to 46 (`STM32IMAGE_V2`), `IH_COMP_*` 0 to 6 (`ZSTD`); each enum says new ids are appended and never inserted.
+- **The same file on `master`** (fetched the same day) differs only by one more type, `IH_TYPE_AMLIMAGE` = 47, after
+  `STM32IMAGE_V2`. The crate names 47 on that evidence (master, not a tag).
+- **U-Boot `boot/image.c` at v2025.10**: `image_check_hcrc` copies the header, sets `ih_hcrc` to 0 and takes `crc32` over the
+  64 bytes; `image_check_dcrc` takes `crc32` over `ih_size` bytes at the data address. That is the CRC-32 of RFC 1952 §8
+  (U-Boot's own `crc32` was not read; that it is the same CRC rests on the synthetic image of `tests/uimage.rs`, whose
+  two CRCs were computed with Python's `zlib.crc32`, and on no real `mkimage` output yet: input R6 stays needed).
+- The multi-file layout (`IH_TYPE_MULTI`) is described in a comment of the same header (a list of big-endian `uint32` sizes
+  ended by 0, then the images aligned to 4 bytes); `uimage.multi` stays open, built from nothing yet.
+- **RFC 1952 §2.1, §2.3, §2.3.1, §8** read through `rfc_read` (current, informational): all multi-byte numbers
+  little-endian; the 10-byte fixed header, FLG bits 0 to 4 (FTEXT, FHCRC, FEXTRA, FNAME, FCOMMENT), bits 5 to 7 reserved and
+  to be refused; the optional parts in the order extra (XLEN, 2 bytes), name, comment, CRC-16; CRC-16 is the low 16 bits of the
+  CRC-32 of the header bytes before it; the trailer is CRC-32 then ISIZE (modulo 2^32). The one verified erratum (eid 7517,
+  the Apollo subfield ID is `A` `p` in lowercase) is about a subfield this crate does not interpret.
+
 ## What the catalog already gives, and what it does not
 
 Covered locally: ELF, PE/COFF, UEFI image rules, gzip/zlib/deflate, zstd, CRC-32, SHA-1/SHA-256. Not covered anywhere
