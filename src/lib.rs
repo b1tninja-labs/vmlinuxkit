@@ -21,8 +21,8 @@ mod pe_image;
 mod riscv;
 mod scan;
 mod uimage;
-mod validate;
 mod uki;
+mod validate;
 mod vmlinux;
 mod x86;
 mod x86_efi;
@@ -54,11 +54,11 @@ pub use uimage::{
     UIMAGE_HEADER_LEN, UIMAGE_MAGIC, UIMAGE_NAME_LEN, UImageHeader, uimage_arch_name,
     uimage_comp_name, uimage_os_name, uimage_type_name,
 };
-pub use validate::{ImageClass, ValidateError, Validated, validate_payload};
 pub use uki::{
     Addon, Bls, OsRelease, OsValue, Profile, ProfileMeta, Sbat, SectionKind, Text, Uki, UkiSection,
     UnameCheck, is_addon_file_name, is_uki, profile_selector,
 };
+pub use validate::{ImageClass, ValidateError, Validated, validate_payload};
 pub use vmlinux::{KnownNote, LinkBase, Note, Notes, PT_LOAD, PT_NOTE, Segment, Vmlinux};
 pub use x86::{LoadFlags, X86Setup, XLoadFlags};
 pub use x86_efi::EfiHandover;
