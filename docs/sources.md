@@ -1,0 +1,114 @@
+# kimgkit sources: the specification spine
+
+Written 2026-12-05 (M0). **In primarysource** means a ref a `primarysource`, `openspecs`, `w3c` or `fido` tool resolves;
+**in D:\reference** means the text is on disk but no MCP tool serves it; **web-read** means a public page was read for
+this project and nothing local holds it; **kernel source** means a file in the public Linux tree was read at the named
+tag to understand a structure (the kernel is GPL: nothing is copied, nothing is wrapped); **not found** means a search of
+every corpus found nothing. Nothing here quotes a specification. Layout facts live in `docs/facts-boot.md`,
+`docs/facts-kallsyms.md` and `docs/facts-tools.md`, and `ROADMAP.md` anchors cite them by section.
+
+## How the sources were reached
+
+- Catalog search on 2026-12-05 across the `primarysource` tools (rfc, nist, usb, itu, iso, sae, gm, bluetooth), the
+  `openspecs`, `w3c` and `fido` servers, and `D:\reference` (elf, sysvabi, dwarf, uefi, tianocore, msdocs, msos, man,
+  info, virtio, plan9). Searched: bzImage, zImage, uImage, vmlinux, kallsyms, ksymtab, initramfs, "boot protocol",
+  "device tree", U-Boot, systemd-stub, "Unified Kernel Image", "Boot Loader Specification". **Nothing about Linux image
+  formats is in any local corpus.** Every format row therefore rests on a web-read page or kernel source recorded here.
+- Web pages were read through a summarising fetcher (small model), so a table is "as extracted": re-check a value against
+  the page before it becomes a constant. Kernel source files were read with `curl` from raw.githubusercontent.com at
+  release tags (git.kernel.org returned 403 and bootlin was unusable). One fetch (arm/head.S, the LoongArch header) was rate
+  limited and is listed as unread below.
+- The uefi collection is committed locally in `primarysource` (hand-over in the session notes); until the MCP server is
+  restarted the text is read from `D:\reference\uefi\index.sqlite`.
+
+## Documents and state
+
+### Container and executable formats
+
+| Document | Used for | State |
+|---|---|---|
+| System V gABI (14th draft) | vmlinux ELF header, PT_LOAD, PT_NOTE, symtab layout for the rebuild rows | **in D:\reference** `elf\corpus\sections.sqlite` doc `gabi` (4.eheader, 4.sheader, 5.pheader, 5.pheader.note-section). Section ids confirmed, text not read in full |
+| x86-64 psABI, i386 psABI | e_machine, relocation types | **in D:\reference** docs `x86-64-psabi` (master 2025-03-12), `i386-psabi` |
+| Arm AAELF64 (2026Q3), AAELF32, RISC-V psABI | e_machine, R_AARCH64_RELATIVE for relocatable arm64 | **in D:\reference** `aaelf64` §5.2, §6.1, §5.7.15; `riscv-psabi` §8.8 |
+| Linux ELF note contents (Xen PVH, `Linux` build-salt, GNU build-id) | `vmlinux.notes` | **kernel source** `arch/x86/platform/pvh/head.S`, `include/linux/build-salt.h` (v6.12). Build-id generation not read |
+| Microsoft PE format | the EFI-stub front door of bzImage, arm64 Image, zImage, UKI | **in D:\reference** `msdocs\extracted\pe-format.json` (listing confirmed; not read for this project). Not in openspecs |
+| UEFI 2.11 | PE32+ subset, image types, LoadFile2 initrd | **in D:\reference** `uefi\index.sqlite` `uefi-2.11`: §2.1.1 read; §3.5.1.1, §7.4.1, §13.2.1 located. Section numbers re-resolve through `uefi_read` when the server is restarted |
+| UEFI PI 1.10 vol1 | PE32 and TE headers | **in D:\reference** `pi-1.10-vol1` §15.2, located |
+| Linux EFI stub, EFI zboot header | `ident.zboot`, `arm64.pe` | **web-read** `docs.kernel.org/admin-guide/efi-stub.html` (7.4.0-rc5). zboot layout **not read**: file(1) reports zboot images for arm64, RISC-V, LoongArch; the header lives in the kernel's EFI libstub (not fetched) |
+
+### Boot-image headers
+
+| Document | Used for | State |
+|---|---|---|
+| x86 boot protocol, `Documentation/arch/x86/boot.rst` | `x86.*`, `ident.x86` | **web-read** `docs.kernel.org/arch/x86/boot.html` (rendered 7.4.0-rc5): header fields 0x1F1 to 0x268, protocol history 2.00 to 2.15, loadflags, xloadflags, kernel_info. Facts: `facts-boot` §1. The "MZ" stub is **not** in boot.rst; it is in kernel source `arch/x86/boot/header.S` (master, not a tag) |
+| arm64 booting, `Documentation/arch/arm64/booting.rst` | `arm64.*` | **web-read** (7.4.0-rc5) and **kernel source** `arch/arm64/kernel/head.S` (v6.12). Facts: `facts-boot` §2, `facts-kallsyms` §6 |
+| ARM booting | `arm.zimage.*` | **web-read** `docs.kernel.org/arch/arm/booting.html`: documents the register protocol only; **no zImage header text exists in the documentation**. Header layout from **kernel source** `arch/arm/boot/compressed/head.S` and `efi-header.S` (master). The magic **0x016f2818 is not in the kernel text read**; it comes from U-Boot and u-root via web search (secondary). Unverified |
+| RISC-V boot image header | `riscv.*` | **web-read** `docs.kernel.org/arch/riscv/boot-image-header.html` (version 0.2) |
+| LoongArch booting | `loongarch.*` | **web-read** `docs.kernel.org/arch/loongarch/booting.html` and `arch/loongarch/include/asm/image.h` (master). **The two disagree** (a magic at offset 56 in the document, 28 bytes of padding in the header); the row is blocked until read at a pinned tag |
+| Other architectures (MIPS, PowerPC, s390, SH, SPARC, ARC) | `ident.other-arch` | **not researched**. file(1) reports s390 kernels (facts-tools); vmlinux-to-elf claims MIPS, PowerPC, SPARC, SH, ARC through symbol and prologue inference |
+| Legacy U-Boot uImage header | `uimage.*` | **kernel-adjacent web-read** U-Boot `include/image.h` (master): 64-byte big-endian header, magic 0x27051956, os/arch/type/comp codes. No dedicated documentation page was found. Multi-file (IH_TYPE_MULTI) layout **not read** |
+| Flattened Devicetree (FDT) | `fdt.*` | **web-read** `devicetree-specification.readthedocs.io` stable, "Flattened Devicetree (DTB) Format", version 17. Not in w3c or any local corpus |
+| FIT (Flattened Image Tree) | `fit.*` | **web-read** FitSpec v1.0 (2026-04-11) landing page at `fitspec.osfw.foundation` only. The U-Boot FIT page (`docs.u-boot.org`) is now a stub pointing to FitSpec. **Chapter 5 (format) not read in full** |
+| UAPI Group Unified Kernel Image (UAPI.5) | `uki.*` | **web-read** `uapi-group.org/specifications/specs/unified_kernel_image/` ("Version 1.0 Initial Release"). Facts: `facts-boot` §9. The page does not say whether `.linux` holds a PE image |
+| UAPI Group Boot Loader Specification | `uki.bls` | **web-read** `uapi-group.org/specifications/specs/boot_loader_specification/`. It names only `.osrel` and `.cmdline` for UKIs |
+| systemd-stub(7) | `uki.*` | **web-read** man page version 262: sections, profiles, addons, PCR 11 measurement |
+
+### Compression and checksums
+
+| Document | Used for | State |
+|---|---|---|
+| gzip, RFC 1952 | gzip member header and trailer, CRC-32 | **in primarysource** `RFC1952` (current). §8 read (CRC-32, polynomial 0xedb88320). §2.3.1 located |
+| zlib RFC 1950, DEFLATE RFC 1951 | inflate seam, ikconfig | **in primarysource** `RFC1950`, `RFC1951` (current; RFC 1951 has 2 errata on file, 0 verified). Info read only |
+| Zstandard RFC 8878 | zstd frame header | **in primarysource** `RFC8878` (current; obsoletes RFC 8478; updated by RFC 9659; **3 verified errata, run `rfc_errata` before use**) |
+| xz file format, LZMA, bzip2, LZ4 frame and legacy frame, LZO | frame headers and signature rows | **not found** in any corpus. No URL is given here because none was verified. A web fetch is a collection item below |
+| XPRESS, LZNT1 | none (Windows formats, not used by Linux kernels) | **in primarysource** (openspecs) [MS-XCA] §2.1 to §2.5; outline read only |
+| CRC-32 (uImage `ih_hcrc`/`ih_dcrc`, gzip) | `payload.crc32` | **in primarysource** RFC 1952 §8. RFC 3961 §6.1.3 is a Kerberos variant: do not use |
+| SHA-1, SHA-256 (FIT hashes) | `fit.hash` | **in primarysource** `fips180-4§6.1`, `§6.2`, `§5.3.3`; MD5 not checked |
+| compressed-payload signatures (first bytes) | `payload.sniff` | **kernel source** `lib/decompress.c` (master): tests two bytes only (`1f 8b`/`1f 9e`, `42 5a`, `5d 00`, `fd 37`, `89 4c`, `02 21`, `28 b5`). **kernel script** `scripts/extract-vmlinux` and `extract-ikconfig` (v6.12) try longer signatures (`facts-kallsyms` §5) |
+
+### kallsyms, exported symbols, banner, config
+
+| Document | Used for | State |
+|---|---|---|
+| `scripts/kallsyms.c`, `kernel/kallsyms.c`, `kernel/kallsyms_internal.h` | `kallsyms.*` | **kernel source** read at v4.5, v6.12 and v7.x; release of every layout change bisected over tags with commits recorded (`facts-kallsyms` §1.4). The v7.4-rc5 `.incbin` side file was read only from a header comment |
+| `include/linux/export.h`, `export-internal.h`, `kernel/module/*`, `include/asm-generic/vmlinux.lds.h` | `ksymtab.*` | **kernel source** at v4.5 to v6.12 (`facts-kallsyms` §2). Release that dropped the unused and gpl_future tables is only bounded to v5.12 or earlier |
+| `init/version.c`, `init/version-timestamp.c`, `scripts/mkcompile_h` | `meta.banner` | **kernel source** v6.12 (`facts-kallsyms` §3) |
+| `kernel/configs.c`, `kernel/kheaders.c`, `scripts/extract-ikconfig` | `meta.ikconfig` | **kernel source** v6.12 (`facts-kallsyms` §4) |
+| `arch/x86/kernel/vmlinux.lds.S`, `arch/arm64/include/asm/memory.h`, `arch/arm/kernel/vmlinux.lds.S` | `vmlinux.base` | **kernel source** (`facts-kallsyms` §6). 32-bit x86 relocations not read |
+| Module.symvers format | validation oracle for `ksymtab.*` | **not read**; kbuild documentation, in the collection list below |
+| `proc_kallsyms(5)`, `proc_kcore(5)` | System.map and `/proc/kallsyms` line format | **in D:\reference** `man\man-pages` 6.20; user-space interface only |
+
+### The public tools (read, not copied)
+
+| Tool | Used for | State |
+|---|---|---|
+| vmlinux-to-elf (GPL-3.0) | the target capability of M4 to M6 | **web-read** README and file tree only; no source read. Stages, supported architectures (2.6.10 to 6.4 claimed), formats, options: `facts-tools` §1 to §5 |
+| file(1) magic for Linux kernels (`Magdir/linux`) | the field list of `ident.report` | **web-read**. Which fields are reported is recorded; no magic text is kept. Licence of the magic files not confirmed (COPYING is BSD-style): do not copy text |
+
+## What the catalog already gives, and what it does not
+
+Covered locally: ELF, PE/COFF, UEFI image rules, gzip/zlib/deflate, zstd, CRC-32, SHA-1/SHA-256. Not covered anywhere
+locally: every Linux-specific format above, FDT and FIT, UKI and BLS, and the xz, lzma, bzip2, lz4 and lzo formats.
+
+## ADDITIONAL BODIES OF WORK AND COLLECTIONS NEEDED
+
+Sizes are estimates (no source printed one). All would be fetched by the owner's collection tooling, kept local, and
+never redistributed (the kernel sources are GPL and are for reading; the UEFI-style "read only" licence applies to
+others). "Blocks" lists the roadmap rows that cannot go from `[open]` to `[ok]` with a verified anchor until it exists.
+
+| Collection | Contents | Size | Blocks |
+|---|---|---|---|
+| **Kernel documentation** (docs.kernel.org, pinned release) | `arch/x86/boot`, `arch/arm64/booting`, `arch/arm/booting`, `arch/riscv/boot-image-header`, `arch/loongarch/booting`, `admin-guide/efi-stub`, `kbuild/modules` (Module.symvers), `arch/x86/x86_64/mm`, `arch/arm64/memory` | ~300 KB text | `ident.*`, `x86.*`, `arm64.*`, `riscv.*`, `loongarch.*`, `ksymtab.validate-real` |
+| **Kernel source pins** (a fixed list of files at pinned tags: v4.19, v5.4, v6.1, v6.4, v6.12, v6.19, v7.0 and the newest) | `arch/x86/boot/header.S`, `arch/arm/boot/compressed/{head,efi-header}.S`, `arch/arm64/kernel/head.S`, EFI libstub zboot header, `lib/decompress*.c`, `scripts/kallsyms.c`, `kernel/kallsyms*.c`, `include/linux/export*.h`, `kernel/module/*`, `vmlinux.lds.h`, `init/version*.c`, `kernel/configs.c`, `scripts/extract-*` | ~2 MB (read only; GPL; local only) | `arm.zimage.magic`, `loongarch.header`, `zboot.*`, every `kallsyms.*` and `ksymtab.*` row |
+| **UAPI Group specifications** | Unified Kernel Image (UAPI.5), Boot Loader Specification, plus the `systemd-stub(7)` and `ukify(1)` man pages | ~100 KB | `uki.*` |
+| **U-Boot and FitSpec** | `include/image.h` (legacy header and the IH_* codes), the `bootm` doc, FitSpec v1.0 in full (chapters 5 to 7), `mkimage(1)` | ~1 MB | `uimage.*`, `fit.*` |
+| **Devicetree Specification** | Flattened Devicetree chapter and the whole stable specification | ~1 MB (PDF) | `fdt.*`, `fit.*` |
+| **Compression formats** | xz file format, LZMA specification, bzip2 stream format (no official specification exists; the reference implementation's format description), LZ4 frame format and the legacy frame, LZO (no format document; the reference implementation), Zstandard frame (RFC 8878 is already in primarysource) | ~1 MB | `payload.frame.*`, `payload.sniff-scan`, `meta.ikconfig` inflate seam |
+| **Linux ELF notes** | the Xen ELF note definitions, GNU build-id note, `include/linux/elfnote.h` | small | `vmlinux.notes` |
+
+## Not read yet
+
+- LoongArch header at a pinned tag; ARM `head.S` zImage magic; arm 32-bit `head.S` (rate limited); legacy uImage multi-file
+  layout; FitSpec chapter 5; zboot header; IKHEADERS detail; build-id note generation; 32-bit x86 relocations;
+  architectures other than x86, arm, arm64, RISC-V and LoongArch.
+- The `PE`/`COFF` text of `pe-format.json` for the sections the stub uses (`.setup`, `.compat`, `.sbat`, `.linux`).
