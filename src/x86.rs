@@ -50,6 +50,10 @@ pub struct X86Setup<'a> {
     pub syssize: Option<u32>,
     /// `type_of_loader` as stored.
     pub type_of_loader: u8,
+    /// `ext_loader_ver` as stored (2.02 and later).
+    pub ext_loader_ver: Option<u8>,
+    /// `ext_loader_type` as stored (2.02 and later); only meaningful when `type_of_loader` is 0xE.
+    pub ext_loader_type: Option<u8>,
     /// Decoded `loadflags`.
     pub loadflags: LoadFlags,
     /// `code32_start`.
@@ -121,6 +125,8 @@ impl<'a> X86Setup<'a> {
                 None
             },
             type_of_loader: u8_at(d, 0x210)?,
+            ext_loader_ver: None,
+            ext_loader_type: None,
             loadflags: LoadFlags {
                 raw: lf,
                 loaded_high: lf & 1 != 0,
@@ -151,6 +157,10 @@ impl<'a> X86Setup<'a> {
             payload_length: None,
             version_string: None,
         };
+        if at_least(0x202) {
+            out.ext_loader_ver = Some(u8_at(d, 0x226)?);
+            out.ext_loader_type = Some(u8_at(d, 0x227)?);
+        }
         if at_least(0x205) {
             out.kernel_alignment = Some(u32_le(d, 0x230)?);
             out.relocatable = Some(u8_at(d, 0x234)? != 0);
