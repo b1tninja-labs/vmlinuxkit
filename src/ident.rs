@@ -2,8 +2,11 @@ use crate::Error;
 use crate::arm64::Arm64Header;
 use crate::bytes::Endian;
 use crate::elf::ElfHeader;
+use crate::fdt::{Fdt, FdtHeader};
+use crate::fit::Fit;
 use crate::payload::{Compression, Payload, sniff_wrapper};
 use crate::pe::PeHeader;
+use crate::riscv::RiscvHeader;
 use crate::x86::X86Setup;
 
 /// What kind of kernel image a byte slice is.
@@ -14,6 +17,12 @@ pub enum Kind {
     X86Boot,
     /// An arm64 `Image`, with or without an EFI stub.
     Arm64Image,
+    /// A RISC-V `Image`, with or without an EFI stub.
+    RiscvImage,
+    /// A flattened devicetree blob that is not a FIT.
+    Fdt,
+    /// A flattened image tree: a devicetree with `/images` and `/configurations`.
+    Fit,
     /// An ELF file, normally the uncompressed `vmlinux`.
     Elf,
     /// A PE/COFF image that is not one of the kernel kinds above (an EFI application, a unified kernel image).
@@ -57,6 +66,10 @@ pub struct Report<'a> {
     pub x86: Option<X86Setup<'a>>,
     /// The arm64 header.
     pub arm64: Option<Arm64Header>,
+    /// The RISC-V header.
+    pub riscv: Option<RiscvHeader>,
+    /// The devicetree header (for a plain devicetree and for a FIT).
+    pub fdt: Option<FdtHeader>,
     /// The ELF header.
     pub elf: Option<ElfHeader>,
     /// The PE header, when the image carries an EFI stub or is a PE image.
@@ -77,6 +90,8 @@ impl Report<'_> {
             endian: None,
             x86: None,
             arm64: None,
+            riscv: None,
+            fdt: None,
             elf: None,
             efi_stub: None,
             payload: None,
@@ -111,7 +126,8 @@ fn arch_of_pe(machine: u16) -> (Arch, Option<u8>) {
 /// Identifies a kernel image from its bytes.
 ///
 /// The probes run in a fixed order: the x86 setup signature (so a `bzImage` whose first bytes are an
-/// EFI stub's `MZ` is still an x86 kernel), the arm64 magic, an ELF header, a bare PE image, then a
+/// EFI stub's `MZ` is still an x86 kernel), the arm64 magic, the RISC-V magic, an ELF header, the
+/// devicetree magic (a FIT is a devicetree with `/images` and `/configurations`), a bare PE image, then a
 /// compressed wrapper. Anything else is [`Kind::Unknown`]. A signature that matches but whose header
 /// is cut short still gives that kind, with the reason in [`Report::issue`].
 #[must_use]
@@ -123,8 +139,14 @@ pub fn identify(d: &[u8]) -> Report<'_> {
     if let Ok(h) = Arm64Header::parse(d) {
         return arm64_report(h, pe);
     }
+    if let Ok(h) = RiscvHeader::parse(d) {
+        return riscv_report(h, pe);
+    }
     if d.starts_with(b"\x7fELF") {
         return elf_report(d);
+    }
+    if d.starts_with(&FdtHeader::MAGIC.to_be_bytes()) {
+        return fdt_report(d);
     }
     if let Some(p) = pe {
         let mut r = Report::empty(Kind::Pe);
@@ -181,6 +203,41 @@ fn arm64_report(h: Arm64Header, pe: Option<PeHeader>) -> Report<'static> {
         Endian::Little
     });
     r.arm64 = Some(h);
+    r
+}
+
+fn riscv_report(h: RiscvHeader, pe: Option<PeHeader>) -> Report<'static> {
+    let mut r = Report::empty(Kind::RiscvImage);
+    if let Some(p) = pe {
+        apply_pe(&mut r, p);
+    }
+    r.arch = Some(Arch::RiscV);
+    r.endian = Some(if h.big_endian {
+        Endian::Big
+    } else {
+        Endian::Little
+    });
+    r.riscv = Some(h);
+    r
+}
+
+fn fdt_report(d: &[u8]) -> Report<'_> {
+    let mut r = Report::empty(Kind::Fdt);
+    match Fdt::parse(d) {
+        Ok(f) => {
+            r.fdt = Some(*f.header());
+            match Fit::parse(d) {
+                Ok(_) => r.kind = Kind::Fit,
+                // A devicetree with no `/images` or `/configurations` is a plain one, not a damaged FIT.
+                Err(Error::Missing) => {}
+                Err(e) => r.issue = Some(e),
+            }
+        }
+        Err(e) => {
+            r.fdt = FdtHeader::parse(d).ok();
+            r.issue = Some(e);
+        }
+    }
     r
 }
 

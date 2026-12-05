@@ -1,16 +1,830 @@
-//! Stubs for the `arm64` rows of `ROADMAP.md`; each is filled in when its row is built, never deleted.
+//! The `arm64`, `riscv`, `fdt` and `fit` rows of `ROADMAP.md`; the rest are `#[ignore]` stubs, filled in
+//! when their row is built and never deleted.
+
+#![allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    clippy::similar_names
+)]
+
+mod common;
+#[path = "common/dtb.rs"]
+mod dtb;
+
+use common::{arm64, put};
+use dtb::{Item, Opts, build, node, prop, pstr, pstrs, pu32, pu64, set_word};
+use vmlinuxkit::{
+    Arm64Header, ArmZImage, Configuration, Endian, Error, Event, Fdt, FdtHeader, Fit, ImageData,
+    PageSize, Reservation, RiscvHeader,
+};
 
 #[test]
-#[ignore = "arm64.header: not built (M7)"]
-fn arm64_header() {}
+fn arm64_header() {
+    // Every field gets its own value so a wrong offset shows.
+    let mut b = arm64(0x1_2345_6789, 0xabcd_0000_1111, 0, 0x40);
+    put(&mut b, 0, &0x1122_3344u32.to_le_bytes());
+    put(&mut b, 4, &0x5566_7788u32.to_le_bytes());
+    let h = Arm64Header::parse(&b).unwrap();
+    assert_eq!(h.code0, 0x1122_3344);
+    assert_eq!(h.code1, 0x5566_7788);
+    assert_eq!(h.text_offset, 0x1_2345_6789);
+    assert_eq!(h.image_size, 0xabcd_0000_1111);
+    assert_eq!(h.flags, 0);
+    assert_eq!(h.pe_offset, 0x40);
+    assert_eq!(h.effective_text_offset(), 0x1_2345_6789);
+
+    // Flags: bit 0 endianness, bits 1-2 page size, bit 3 placement, the rest reserved.
+    for (flags, big, size, anywhere) in [
+        (0b0000u64, false, PageSize::Unspecified, false),
+        (0b0001, true, PageSize::Unspecified, false),
+        (0b0010, false, PageSize::K4, false),
+        (0b0100, false, PageSize::K16, false),
+        (0b0110, false, PageSize::K64, false),
+        (0b1000, false, PageSize::Unspecified, true),
+        (0b1111, true, PageSize::K64, true),
+        (0xffff_ffff_ffff_fff0, false, PageSize::Unspecified, false),
+    ] {
+        let h = Arm64Header::parse(&arm64(0, 1, flags, 0)).unwrap();
+        assert_eq!(
+            (h.big_endian, h.page_size, h.placement_anywhere),
+            (big, size, anywhere),
+            "{flags:#b}"
+        );
+        assert_eq!(h.flags, flags);
+    }
+
+    // image_size 0: a pre-3.17 image, text_offset is to be taken as 0x80000.
+    let h = Arm64Header::parse(&arm64(0x1234, 0, 0, 0)).unwrap();
+    assert_eq!(h.effective_text_offset(), 0x8_0000);
+    assert_eq!(h.text_offset, 0x1234);
+
+    // The magic is the only gate; 63 bytes is short.
+    let mut bad = arm64(0, 1, 0, 0);
+    bad[0x38] ^= 1;
+    assert_eq!(Arm64Header::parse(&bad), Err(Error::BadMagic));
+    assert_eq!(Arm64Header::parse(&b[..63]), Err(Error::Truncated));
+    assert_eq!(Arm64Header::parse(&[]), Err(Error::Truncated));
+}
+
+/// A RISC-V header typed from the field table of `boot-image-header.rst` (offsets 0x00 to 0x3C).
+#[allow(clippy::too_many_arguments)]
+fn riscv(
+    text_offset: u64,
+    image_size: u64,
+    flags: u64,
+    version: u32,
+    magic: u64,
+    magic2: u32,
+    pe: u32,
+) -> Vec<u8> {
+    let mut b = vec![0u8; 64];
+    put(&mut b, 0, &0xa1b2_c3d4u32.to_le_bytes());
+    put(&mut b, 4, &0x0506_0708u32.to_le_bytes());
+    put(&mut b, 8, &text_offset.to_le_bytes());
+    put(&mut b, 0x10, &image_size.to_le_bytes());
+    put(&mut b, 0x18, &flags.to_le_bytes());
+    put(&mut b, 0x20, &version.to_le_bytes());
+    put(&mut b, 0x30, &magic.to_le_bytes());
+    put(&mut b, 0x38, &magic2.to_le_bytes());
+    put(&mut b, 0x3c, &pe.to_le_bytes());
+    b
+}
+
+#[test]
+fn riscv_header() {
+    let b = riscv(
+        0x20_0000,
+        0x40_0000,
+        0,
+        2,
+        0x56_4353_4952,
+        0x0543_5352,
+        0x80,
+    );
+    let h = RiscvHeader::parse(&b).unwrap();
+    assert_eq!((h.code0, h.code1), (0xa1b2_c3d4, 0x0506_0708));
+    assert_eq!(h.text_offset, 0x20_0000);
+    assert_eq!(h.image_size, 0x40_0000);
+    assert!(!h.big_endian);
+    assert_eq!(h.version, 2);
+    assert_eq!((h.version_major(), h.version_minor()), (0, 2));
+    assert!(h.has_magic2 && h.has_legacy_magic);
+    assert_eq!(h.pe_offset, 0x80);
+    // The magics are the documented byte strings.
+    assert_eq!(&b[0x30..0x38], b"RISCV\0\0\0");
+    assert_eq!(&b[0x38..0x3c], b"RSC\x05");
+
+    // Version: minor in bits 0 to 15, major in 16 to 31.
+    let h = RiscvHeader::parse(&riscv(0, 1, 0, 0x0003_0004, 0, 0x0543_5352, 0)).unwrap();
+    assert_eq!((h.version_major(), h.version_minor()), (3, 4));
+    assert!(h.has_magic2 && !h.has_legacy_magic);
+
+    // Flags: bit 0 is big-endian; it is the only defined bit.
+    let h = RiscvHeader::parse(&riscv(0, 1, 1, 2, 0, 0x0543_5352, 0)).unwrap();
+    assert!(h.big_endian);
+    let h = RiscvHeader::parse(&riscv(0, 1, 0xffff_fffe, 2, 0, 0x0543_5352, 0)).unwrap();
+    assert!(!h.big_endian);
+
+    // An image from before magic2 carries only the deprecated magic; it is accepted and says so.
+    let h = RiscvHeader::parse(&riscv(0, 1, 0, 1, 0x56_4353_4952, 0, 0)).unwrap();
+    assert!(h.has_legacy_magic && !h.has_magic2);
+
+    // Neither magic: not RISC-V. A wrong byte in either, truncation, and an arm64 image.
+    assert_eq!(
+        RiscvHeader::parse(&riscv(0, 1, 0, 2, 0, 0, 0)),
+        Err(Error::BadMagic)
+    );
+    assert_eq!(
+        RiscvHeader::parse(&riscv(0, 1, 0, 2, 0x56_4353_4953, 0x0543_5353, 0)),
+        Err(Error::BadMagic)
+    );
+    assert_eq!(RiscvHeader::parse(&b[..63]), Err(Error::Truncated));
+    assert_eq!(RiscvHeader::parse(&arm64(0, 1, 0, 0)), Err(Error::BadMagic));
+}
+
+fn small_tree() -> Item {
+    node(
+        "",
+        vec![
+            pstr("compatible", "acme,board"),
+            pu32("#address-cells", 2),
+            node(
+                "cpus",
+                vec![
+                    pu32("#size-cells", 0),
+                    node("cpu@0", vec![pstr("device_type", "cpu"), pu32("reg", 0)]),
+                    node("cpu@1", vec![pstr("device_type", "cpu"), pu32("reg", 1)]),
+                ],
+            ),
+            node("chosen", vec![pstr("bootargs", "console=ttyS0")]),
+        ],
+    )
+}
+
+fn read_u32(b: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes(b[at..at + 4].try_into().unwrap())
+}
+
+#[test]
+fn fdt_header() {
+    let opts = Opts {
+        gap: 8,
+        rsv: vec![(0x8000_0000, 0x1000), (0x9000_0000, 0x2000)],
+        ..Opts::default()
+    };
+    let b = build(&small_tree(), &opts);
+    let fdt = Fdt::parse(&b).unwrap();
+    let h = fdt.header();
+    // The emitter put the blocks in the documented order: header, rsvmap, struct, strings.
+    assert_eq!(h.totalsize as usize, b.len());
+    assert_eq!(h.off_mem_rsvmap, 40);
+    assert_eq!(h.off_dt_struct, 40 + 3 * 16 + 8);
+    assert_eq!(h.off_dt_strings, h.off_dt_struct + h.size_dt_struct + 8);
+    assert_eq!(h.totalsize, h.off_dt_strings + h.size_dt_strings + 8);
+    assert_eq!(
+        (h.version, h.last_comp_version, h.boot_cpuid_phys),
+        (17, 16, 0)
+    );
+    // The values came from the bytes, field by field.
+    assert_eq!(h.totalsize, read_u32(&b, 4));
+    assert_eq!(h.off_dt_struct, read_u32(&b, 8));
+    assert_eq!(h.off_dt_strings, read_u32(&b, 12));
+    assert_eq!(h.off_mem_rsvmap, read_u32(&b, 16));
+    assert_eq!(h.size_dt_strings, read_u32(&b, 32));
+    assert_eq!(h.size_dt_struct, read_u32(&b, 36));
+    assert_eq!(FdtHeader::parse(&b).unwrap(), *h);
+
+    let r: Result<Vec<Reservation>, Error> = fdt.reservations().collect();
+    assert_eq!(
+        r.unwrap(),
+        vec![
+            Reservation {
+                address: 0x8000_0000,
+                size: 0x1000
+            },
+            Reservation {
+                address: 0x9000_0000,
+                size: 0x2000
+            }
+        ]
+    );
+    // No entries: only the terminator.
+    let b0 = build(&small_tree(), &Opts::default());
+    assert_eq!(Fdt::parse(&b0).unwrap().reservations().count(), 0);
+
+    // The blob may be followed by other data; free space inside totalsize is fine.
+    let mut longer = b.clone();
+    longer.extend_from_slice(&[0xee; 100]);
+    assert_eq!(Fdt::parse(&longer).unwrap().header(), h);
+
+    // Version rules: 17 with last_comp 16 or 17 is read; older, or incompatible, is not.
+    let with = |i: usize, v: u32| {
+        let mut c = b.clone();
+        set_word(&mut c, i, v);
+        c
+    };
+    assert!(Fdt::parse(&with(6, 17)).is_ok());
+    assert!(Fdt::parse(&with(5, 18)).is_ok());
+    assert_eq!(Fdt::parse(&with(5, 16)).err(), Some(Error::Unsupported));
+    assert_eq!(Fdt::parse(&with(6, 18)).err(), Some(Error::Unsupported));
+    assert_eq!(
+        FdtHeader::parse(&{
+            let mut c = with(5, 18);
+            set_word(&mut c, 6, 19);
+            c
+        })
+        .err(),
+        Some(Error::Unsupported)
+    );
+    assert_eq!(
+        Fdt::parse(&with(0, 0xd00d_feec)).err(),
+        Some(Error::BadMagic)
+    );
+
+    // Bounds: totalsize beyond the input, every block, alignment, and blocks inside the header.
+    assert_eq!(Fdt::parse(&b[..b.len() - 1]).err(), Some(Error::Truncated));
+    assert_eq!(Fdt::parse(&b[..39]).err(), Some(Error::Truncated));
+    assert_eq!(Fdt::parse(&with(1, 39)).err(), Some(Error::OutOfRange));
+    let total = h.totalsize;
+    let far = 0x7fff_fff8; // aligned, and far outside the blob
+    assert_eq!(Fdt::parse(&with(2, far)).err(), Some(Error::OutOfRange));
+    assert_eq!(
+        Fdt::parse(&with(3, total - 1)).err(),
+        Some(Error::OutOfRange)
+    );
+    assert_eq!(Fdt::parse(&with(3, far)).err(), Some(Error::OutOfRange));
+    assert_eq!(Fdt::parse(&with(4, far)).err(), Some(Error::OutOfRange));
+    assert_eq!(
+        Fdt::parse(&with(8, 0xffff_fff8)).err(),
+        Some(Error::OutOfRange)
+    );
+    assert_eq!(
+        Fdt::parse(&with(9, 0xffff_fff8)).err(),
+        Some(Error::OutOfRange)
+    );
+    assert_eq!(
+        Fdt::parse(&with(2, h.off_dt_struct + 2)).err(),
+        Some(Error::Malformed)
+    );
+    assert_eq!(Fdt::parse(&with(4, 44)).err(), Some(Error::Malformed));
+    assert_eq!(Fdt::parse(&with(2, 36)).err(), Some(Error::Malformed));
+    assert_eq!(Fdt::parse(&with(3, 8)).err(), Some(Error::Malformed));
+    assert_eq!(Fdt::parse(&with(4, 32)).err(), Some(Error::Malformed));
+
+    // A reservation block with no terminator inside the blob is an error, not an endless read.
+    let c = with(4, total & !7);
+    let r = Fdt::parse(&c).unwrap();
+    let all: Vec<_> = r.reservations().collect();
+    assert_eq!(all, [Err(Error::Truncated)]);
+}
+
+fn ev(f: &Fdt<'_>) -> Vec<String> {
+    f.walk()
+        .map(|e| match e.unwrap() {
+            Event::BeginNode { depth, name } => {
+                format!("{depth}+{}", String::from_utf8_lossy(name))
+            }
+            Event::Property { depth, prop } => format!(
+                "{depth}:{}={}",
+                String::from_utf8_lossy(prop.name),
+                prop.value.len()
+            ),
+            Event::EndNode { depth } => format!("{depth}-"),
+            _ => unreachable!(),
+        })
+        .collect()
+}
+
+#[test]
+fn fdt_walk() {
+    let expected = [
+        "0+",
+        "0:compatible=11",
+        "0:#address-cells=4",
+        "1+cpus",
+        "1:#size-cells=4",
+        "2+cpu@0",
+        "2:device_type=4",
+        "2:reg=4",
+        "2-",
+        "2+cpu@1",
+        "2:device_type=4",
+        "2:reg=4",
+        "2-",
+        "1-",
+        "1+chosen",
+        "1:bootargs=14",
+        "1-",
+        "0-",
+    ];
+    // Same events with and without FDT_NOP before every token, with and without free space.
+    for opts in [
+        Opts::default(),
+        Opts {
+            nops: true,
+            gap: 16,
+            ..Opts::default()
+        },
+    ] {
+        let b = build(&small_tree(), &opts);
+        assert_eq!(ev(&Fdt::parse(&b).unwrap()), expected);
+    }
+
+    // Node API over the same tree.
+    let b = build(
+        &small_tree(),
+        &Opts {
+            nops: true,
+            ..Opts::default()
+        },
+    );
+    let f = Fdt::parse(&b).unwrap();
+    let root = f.root().unwrap();
+    assert_eq!(root.name(), b"");
+    let names: Vec<_> = root
+        .children()
+        .map(|c| c.unwrap().name_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, ["cpus", "chosen"]);
+    let p = root.property("compatible").unwrap().unwrap();
+    assert_eq!(p.as_str(), Some("acme,board"));
+    assert_eq!(
+        root.property("#address-cells").unwrap().unwrap().as_u32(),
+        Some(2)
+    );
+    assert_eq!(
+        root.property("#address-cells").unwrap().unwrap().as_cells(),
+        Some(2)
+    );
+    assert!(root.property("nope").unwrap().is_none());
+    // A name that exists only on a descendant is not a property of the root.
+    assert!(root.property("bootargs").unwrap().is_none());
+    let cpus = root.child("cpus").unwrap().unwrap();
+    assert_eq!(cpus.children().count(), 2);
+    let cpu1 = cpus.child("cpu@1").unwrap().unwrap();
+    assert_eq!(cpu1.property("reg").unwrap().unwrap().as_u32(), Some(1));
+    assert!(root.child("cpu@1").unwrap().is_none());
+    let chosen = root.child("chosen").unwrap().unwrap();
+    assert_eq!(
+        chosen.property("bootargs").unwrap().unwrap().as_str(),
+        Some("console=ttyS0")
+    );
+    assert_eq!(chosen.properties().count(), 1);
+
+    // Value helpers: a 64-bit cell, a string list, and what is not a string.
+    let t = node(
+        "",
+        vec![
+            pu64("big", 0x1_0000_0002),
+            pstrs("list", &["a", "bc", ""]),
+            prop("raw", &[1, 2, 3]),
+            prop("embedded", b"a\0b\0"),
+            prop("unterminated", b"abc"),
+        ],
+    );
+    let b = build(&t, &Opts::default());
+    let r = Fdt::parse(&b).unwrap().root().unwrap();
+    let big = r.property("big").unwrap().unwrap();
+    assert_eq!((big.as_u32(), big.as_cells()), (None, Some(0x1_0000_0002)));
+    let l = r.property("list").unwrap().unwrap();
+    assert_eq!(l.strings().unwrap().collect::<Vec<_>>(), ["a", "bc", ""]);
+    assert_eq!(l.as_str(), None);
+    let raw = r.property("raw").unwrap().unwrap();
+    assert_eq!(
+        (raw.as_u32(), raw.as_cells(), raw.as_str()),
+        (None, None, None)
+    );
+    assert_eq!(r.property("embedded").unwrap().unwrap().as_str(), None);
+    assert_eq!(r.property("unterminated").unwrap().unwrap().as_str(), None);
+    assert!(
+        r.property("unterminated")
+            .unwrap()
+            .unwrap()
+            .strings()
+            .is_none()
+    );
+}
+
+/// The struct block of `b`, as a range of the blob.
+fn struct_range(b: &[u8]) -> std::ops::Range<usize> {
+    let off = read_u32(b, 8) as usize;
+    off..off + read_u32(b, 36) as usize
+}
+
+fn walk_err(b: &[u8]) -> Option<Error> {
+    Fdt::parse(b).ok()?.walk().find_map(Result::err)
+}
+
+#[test]
+fn fdt_walk_hostile() {
+    let good = build(&small_tree(), &Opts::default());
+    assert_eq!(walk_err(&good), None);
+    let st = struct_range(&good);
+
+    // An unknown token, a stray END_NODE, a property outside any node, a second root, END too early.
+    let patch = |at: usize, tok: u32| {
+        let mut c = good.clone();
+        c[st.start + at..st.start + at + 4].copy_from_slice(&tok.to_be_bytes());
+        c
+    };
+    assert_eq!(walk_err(&patch(0, 7)), Some(Error::Malformed));
+    assert_eq!(walk_err(&patch(0, 2)), Some(Error::Malformed));
+    assert_eq!(walk_err(&patch(0, 9)), Some(Error::Malformed));
+    assert_eq!(walk_err(&patch(0, 4)), Some(Error::Malformed));
+    assert!(walk_err(&patch(0, 3)).is_some());
+    // The token stream ends without FDT_END: the last word (END) replaced by a NOP.
+    assert_eq!(walk_err(&patch(st.len() - 4, 4)), Some(Error::Truncated));
+    // END in the middle: depth is not zero.
+    assert_eq!(walk_err(&patch(st.len() - 8, 9)), Some(Error::Malformed));
+
+    // A property whose length runs past the block, and whose name offset is outside the strings.
+    // The root's BEGIN_NODE token (4 bytes) and its empty name padded to 4 come first.
+    let first_prop = 8;
+    let mut c = good.clone();
+    c[st.start + first_prop + 4..st.start + first_prop + 8]
+        .copy_from_slice(&0xffff_fff0u32.to_be_bytes());
+    assert_eq!(walk_err(&c), Some(Error::Truncated));
+    let mut c = good.clone();
+    c[st.start + first_prop + 8..st.start + first_prop + 12]
+        .copy_from_slice(&0x00ff_ffffu32.to_be_bytes());
+    assert_eq!(walk_err(&c), Some(Error::OutOfRange));
+
+    // A strings block whose last name has no NUL.
+    let mut c = good.clone();
+    let sb = read_u32(&c, 12) as usize + read_u32(&c, 32) as usize;
+    c[sb - 1] = b'x';
+    assert_eq!(walk_err(&c), Some(Error::OutOfRange));
+
+    // A node name with no NUL before the block ends.
+    let mut c = good.clone();
+    let name_at = st.start + 4;
+    for x in &mut c[name_at..st.end] {
+        if *x == 0 {
+            *x = b'a';
+        }
+    }
+    assert!(walk_err(&c).is_some());
+
+    // Nesting: 64 levels walk, 65 stop with Limit; the Node API stops too and never recurses.
+    let nest = |n: usize| {
+        let mut t = node("leaf", vec![pu32("x", 1)]);
+        for _ in 0..n {
+            t = node("n", vec![t]);
+        }
+        build(&t, &Opts::default())
+    };
+    assert_eq!(walk_err(&nest(63)), None);
+    assert_eq!(walk_err(&nest(64)), Some(Error::Limit));
+    assert_eq!(walk_err(&nest(500)), Some(Error::Limit));
+    let deep = nest(500);
+    let f = Fdt::parse(&deep).unwrap();
+    let r = f.root().unwrap().child("n").unwrap_err();
+    assert_eq!(r, Error::Limit);
+
+    // Every truncation of the structure block, every single-byte corruption of the blob: no panic, and
+    // the walks and node iterators end.
+    for cut in 0..st.len() {
+        let mut c = good.clone();
+        c[36..40].copy_from_slice(&u32::try_from(cut).unwrap().to_be_bytes());
+        if let Ok(f) = Fdt::parse(&c) {
+            let _ = f.walk().count();
+            let _ = Fit::parse(&c);
+            if let Ok(r) = f.root() {
+                let _ = r.children().count() + r.properties().count();
+            }
+        }
+    }
+    let mut seed = 0x1234_5678u32;
+    for i in 0..good.len() {
+        for _ in 0..8 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let mut c = good.clone();
+            c[i] = (seed >> 24) as u8;
+            if let Ok(f) = Fdt::parse(&c) {
+                let _ = f.walk().count();
+                let _ = f.reservations().count();
+                if let Ok(r) = f.root() {
+                    for n in r.children().flatten() {
+                        let _ = n.properties().count();
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn kernel_node(name: &str, desc: &str, extra: Vec<Item>) -> Item {
+    let mut v = vec![
+        pstr("description", desc),
+        pstr("type", "kernel"),
+        pstr("arch", "arm64"),
+        pstr("os", "linux"),
+        pstr("compression", "gzip"),
+    ];
+    v.extend(extra);
+    node(name, v)
+}
+
+fn fit_tree(images: Vec<Item>, configs: Vec<Item>, default: Option<&str>) -> Item {
+    let mut c = Vec::new();
+    if let Some(d) = default {
+        c.push(pstr("default", d));
+    }
+    c.extend(configs);
+    node(
+        "",
+        vec![
+            pstr("description", "test fit"),
+            pu32("timestamp", 1_700_000_000),
+            pu32("#address-cells", 1),
+            node("images", images),
+            node("configurations", c),
+        ],
+    )
+}
+
+fn conf(name: &str, kernel: &str, fdt: &[&str]) -> Item {
+    node(
+        name,
+        vec![
+            pstr("description", name),
+            pstr("kernel", kernel),
+            pstrs("fdt", fdt),
+        ],
+    )
+}
+
+#[test]
+fn fit_configs() {
+    let t = fit_tree(
+        vec![
+            kernel_node("kernel-1", "first", vec![]),
+            kernel_node("kernel-2", "second", vec![]),
+            node("fdt-1", vec![pstr("type", "flat_dt")]),
+            node("fdt-2", vec![pstr("type", "flat_dt")]),
+        ],
+        vec![
+            conf("conf-1", "kernel-1", &["fdt-1"]),
+            conf("conf-2", "kernel-2", &["fdt-2", "fdt-1"]),
+            node("conf-fw", vec![pstr("firmware", "u-boot")]),
+            node("conf-dangling", vec![pstr("kernel", "kernel-9")]),
+        ],
+        Some("conf-2"),
+    );
+    let b = build(
+        &t,
+        &Opts {
+            nops: true,
+            ..Opts::default()
+        },
+    );
+    let fit = Fit::parse(&b).unwrap();
+    assert_eq!(fit.default_name().unwrap(), Some("conf-2"));
+    let confs: Vec<Configuration> = fit.configurations().map(Result::unwrap).collect();
+    let names: Vec<_> = confs.iter().map(|c| c.name).collect();
+    assert_eq!(names, ["conf-1", "conf-2", "conf-fw", "conf-dangling"]);
+    assert_eq!(confs[0].kernel, Some("kernel-1"));
+    assert_eq!(confs[0].fdt, Some("fdt-1"));
+    assert_eq!(confs[1].kernel, Some("kernel-2"));
+    assert_eq!(confs[1].fdt, Some("fdt-2"), "the first of the fdt list");
+    assert_eq!(confs[1].description, Some("conf-2"));
+    assert_eq!((confs[2].kernel, confs[2].firmware), (None, Some("u-boot")));
+
+    // The default configuration picks the kernel; the other configuration picks the other one.
+    let d = fit.default_configuration().unwrap().unwrap();
+    assert_eq!(d.name, "conf-2");
+    let k = fit.default_kernel().unwrap().unwrap();
+    assert_eq!((k.name, k.description), ("kernel-2", Some("second")));
+    assert!(k.is_kernel());
+    assert_eq!(fit.kernel_of(&confs[0]).unwrap().unwrap().name, "kernel-1");
+    // A configuration with no kernel, and one naming an image that is not there.
+    assert!(fit.kernel_of(&confs[2]).unwrap().is_none());
+    assert!(fit.kernel_of(&confs[3]).unwrap().is_none());
+    assert!(fit.image("fdt-1").unwrap().is_some_and(|i| !i.is_kernel()));
+    assert_eq!(fit.images().count(), 4);
+
+    // No default, or a default naming nothing.
+    let b = build(
+        &fit_tree(
+            vec![kernel_node("k", "k", vec![])],
+            vec![conf("c", "k", &[])],
+            None,
+        ),
+        &Opts::default(),
+    );
+    let fit = Fit::parse(&b).unwrap();
+    assert_eq!(fit.default_name().unwrap(), None);
+    assert!(fit.default_kernel().unwrap().is_none());
+    let b = build(
+        &fit_tree(
+            vec![kernel_node("k", "k", vec![])],
+            vec![conf("c", "k", &[])],
+            Some("zzz"),
+        ),
+        &Opts::default(),
+    );
+    let fit = Fit::parse(&b).unwrap();
+    assert_eq!(fit.default_name().unwrap(), Some("zzz"));
+    assert!(fit.default_configuration().unwrap().is_none());
+
+    // `default` that is not a string is a format error, not an absent default.
+    let t = node(
+        "",
+        vec![
+            node("images", vec![]),
+            node("configurations", vec![pu32("default", 1)]),
+        ],
+    );
+    let b = build(&t, &Opts::default());
+    assert_eq!(
+        Fit::parse(&b).unwrap().default_name(),
+        Err(Error::Malformed)
+    );
+
+    // A plain devicetree, and one with only one of the two nodes, is not a FIT.
+    let b = build(&small_tree(), &Opts::default());
+    assert_eq!(Fit::parse(&b).err(), Some(Error::Missing));
+    for only in ["images", "configurations"] {
+        let b = build(&node("", vec![node(only, vec![])]), &Opts::default());
+        assert_eq!(Fit::parse(&b).err(), Some(Error::Missing), "{only}");
+    }
+    // A node named like the mandatory one but nested deeper does not count.
+    let b = build(
+        &node(
+            "",
+            vec![node(
+                "x",
+                vec![node("images", vec![]), node("configurations", vec![])],
+            )],
+        ),
+        &Opts::default(),
+    );
+    assert_eq!(Fit::parse(&b).err(), Some(Error::Missing));
+    assert_eq!(Fit::parse(b"not a tree").err(), Some(Error::Truncated));
+}
+
+#[test]
+fn fit_image() {
+    let k = kernel_node(
+        "kernel@1",
+        "Linux kernel",
+        vec![
+            prop("data", &[0x1f, 0x8b, 8, 0, 1, 2]),
+            pu32("load", 0x8000_0000),
+            pu32("entry", 0x8000_0040),
+            node(
+                "hash-1",
+                vec![pstr("algo", "crc32"), prop("value", &[1, 2, 3, 4])],
+            ),
+            node(
+                "hash-2",
+                vec![pstr("algo", "sha256"), prop("value", &[7; 32])],
+            ),
+            node("signature-1", vec![pstr("algo", "sha256,rsa2048")]),
+            node("header", vec![pstr("algo", "crc32")]),
+            node("hash-3", vec![]),
+        ],
+    );
+    let wide = node(
+        "wide",
+        vec![
+            pstr("type", "kernel_noload"),
+            pstr("os", "linux"),
+            pu64("load", 0xffff_0000_0000_1000),
+            pu64("entry", 0xffff_0000_0000_1004),
+            prop("data", b""),
+        ],
+    );
+    let none = node("none", vec![pstr("type", "ramdisk")]);
+    let b = build(
+        &fit_tree(
+            vec![k, wide, none],
+            vec![conf("c", "kernel@1", &[])],
+            Some("c"),
+        ),
+        &Opts::default(),
+    );
+    let fit = Fit::parse(&b).unwrap();
+    let i = fit.image("kernel@1").unwrap().unwrap();
+    assert_eq!(i.name, "kernel@1");
+    assert_eq!(i.description, Some("Linux kernel"));
+    assert_eq!(i.image_type, Some("kernel"));
+    assert_eq!(
+        (i.os, i.arch, i.compression),
+        (Some("linux"), Some("arm64"), Some("gzip"))
+    );
+    assert_eq!((i.load, i.entry), (Some(0x8000_0000), Some(0x8000_0040)));
+    assert_eq!(i.data, ImageData::Inline(&[0x1f, 0x8b, 8, 0, 1, 2]));
+    assert_eq!(i.data().unwrap(), &[0x1f, 0x8b, 8, 0, 1, 2]);
+    let hs: Vec<_> = i.hashes().map(Result::unwrap).collect();
+    assert_eq!(hs.len(), 3, "signature-1 is not a hash");
+    assert_eq!(
+        (hs[0].name, hs[0].algo, hs[0].value),
+        ("hash-1", Some("crc32"), Some(&[1u8, 2, 3, 4][..]))
+    );
+    assert_eq!(hs[1].algo, Some("sha256"));
+    assert_eq!(hs[1].value.map(<[u8]>::len), Some(32));
+    assert_eq!((hs[2].algo, hs[2].value), (None, None));
+
+    // Eight-byte load and entry; an empty inline data is present, not absent.
+    let w = fit.image("wide").unwrap().unwrap();
+    assert!(w.is_kernel());
+    assert_eq!(
+        (w.load, w.entry),
+        (Some(0xffff_0000_0000_1000), Some(0xffff_0000_0000_1004))
+    );
+    assert_eq!(w.data(), Ok(&[0u8; 0][..]));
+    // A bare node: nothing is invented.
+    let n = fit.image("none").unwrap().unwrap();
+    assert_eq!(
+        (n.os, n.arch, n.load, n.entry, n.compression),
+        (None, None, None, None, None)
+    );
+    assert_eq!(n.data, ImageData::Absent);
+    assert_eq!(n.data(), Err(Error::Missing));
+    assert!(!n.is_kernel());
+    assert!(fit.image("absent").unwrap().is_none());
+
+    // External data: data-offset counts from the 4-byte boundary after the devicetree.
+    let ext = |extra: Vec<Item>| {
+        let t = fit_tree(
+            vec![kernel_node("k", "k", extra)],
+            vec![conf("c", "k", &[])],
+            Some("c"),
+        );
+        let probe = build(&t, &Opts::default());
+        let pad = (4 - probe.len() % 4) % 4;
+        let mut store = vec![0u8; pad];
+        store.extend_from_slice(&[0xaa; 4]);
+        store.extend_from_slice(b"KERNEL");
+        build(
+            &t,
+            &Opts {
+                store,
+                ..Opts::default()
+            },
+        )
+    };
+    let b = ext(vec![pu32("data-offset", 4), pu32("data-size", 6)]);
+    let k = Fit::parse(&b).unwrap().image("k").unwrap().unwrap();
+    assert_eq!(k.data, ImageData::External { offset: 4, size: 6 });
+    assert_eq!(k.data().unwrap(), b"KERNEL");
+    let b = ext(vec![pu32("data-offset", 0), pu32("data-size", 4)]);
+    let k = Fit::parse(&b).unwrap().image("k").unwrap().unwrap();
+    assert_eq!(k.data().unwrap(), &[0xaa; 4]);
+    // Past the end of the input, an overflowing range, and a size missing.
+    let b = ext(vec![pu32("data-offset", 4), pu32("data-size", 7)]);
+    let k = Fit::parse(&b).unwrap().image("k").unwrap().unwrap();
+    assert_eq!(k.data(), Err(Error::OutOfRange));
+    let b = ext(vec![pu64("data-offset", u64::MAX), pu32("data-size", 7)]);
+    let k = Fit::parse(&b).unwrap().image("k").unwrap().unwrap();
+    assert_eq!(k.data(), Err(Error::OutOfRange));
+    let b = ext(vec![pu32("data-offset", 0), pu64("data-size", u64::MAX)]);
+    let k = Fit::parse(&b).unwrap().image("k").unwrap().unwrap();
+    assert_eq!(k.data(), Err(Error::OutOfRange));
+    let b = ext(vec![pu32("data-offset", 4)]);
+    assert_eq!(
+        Fit::parse(&b).unwrap().image("k").err(),
+        Some(Error::Malformed)
+    );
+    // data-position is an address, not a place in this file.
+    let b = ext(vec![
+        pu32("data-position", 0x4000_0000),
+        pu32("data-size", 6),
+    ]);
+    let k = Fit::parse(&b).unwrap().image("k").unwrap().unwrap();
+    assert_eq!(
+        k.data,
+        ImageData::Position {
+            address: 0x4000_0000,
+            size: 6
+        }
+    );
+    assert_eq!(k.data(), Err(Error::Unsupported));
+
+    // A property of the wrong shape is a format error.
+    for bad in [
+        prop("type", b"kernel"),
+        prop("load", &[1, 2, 3]),
+        prop("os", b"li\0nux\0"),
+    ] {
+        let name = match &bad {
+            Item::Prop(n, _) => n.clone(),
+            Item::Node(..) => unreachable!(),
+        };
+        let t = fit_tree(vec![node("k", vec![bad])], vec![conf("c", "k", &[])], None);
+        let b = build(&t, &Opts::default());
+        assert_eq!(
+            Fit::parse(&b).unwrap().image("k").err(),
+            Some(Error::Malformed),
+            "{name}"
+        );
+    }
+}
 
 #[test]
 #[ignore = "arm64.pe: not built (M7)"]
 fn arm64_pe() {}
-
-#[test]
-#[ignore = "riscv.header: not built (M7)"]
-fn riscv_header() {}
 
 #[test]
 #[ignore = "loongarch.header: not built (M7); blocked on a source (docs/sources.md)"]
@@ -20,9 +834,76 @@ fn loongarch_header() {}
 #[ignore = "arm.zimage.header: not built (M7)"]
 fn arm_zimage_header() {}
 
+/// A zImage prefix typed from `head.S` and `vmlinux.lds.S` (v6.12): eight nops, the branch, then six words.
+fn zimage(big: bool, magic: u32, start: u32, end: u32, table: u32) -> Vec<u8> {
+    let w = |v: u32| {
+        if big {
+            v.to_be_bytes()
+        } else {
+            v.to_le_bytes()
+        }
+    };
+    let mut b = vec![0u8; 0x40];
+    put(&mut b, 0x24, &w(magic));
+    put(&mut b, 0x28, &w(start));
+    put(&mut b, 0x2c, &w(end));
+    put(&mut b, 0x30, &w(0x0403_0201));
+    put(&mut b, 0x34, &w(0x4545_4545));
+    put(&mut b, 0x38, &w(table));
+    b
+}
+
 #[test]
-#[ignore = "arm.zimage.magic: not built (M7); blocked on a source (docs/sources.md)"]
-fn arm_zimage_magic() {}
+fn arm_zimage_magic() {
+    let le = ArmZImage::parse(&zimage(false, 0x016f_2818, 0x8000, 0x9_8000, 0x1_2340)).unwrap();
+    assert_eq!(le.endian, Endian::Little);
+    assert_eq!(
+        (le.start, le.end, le.table_offset),
+        (0x8000, 0x9_8000, 0x1_2340)
+    );
+    assert!(le.endian_flag_ok && le.marker_ok);
+    assert_eq!(le.size(), Some(0x9_0000));
+    // The magic is the documented byte string: 18 28 6f 01 in a little-endian image.
+    assert_eq!(
+        &zimage(false, 0x016f_2818, 0, 0, 0)[0x24..0x28],
+        &[0x18, 0x28, 0x6f, 0x01]
+    );
+
+    // A BE8 build stores every word swapped; the same fields come out.
+    let be = ArmZImage::parse(&zimage(true, 0x016f_2818, 0x8000, 0x9_8000, 0x1_2340)).unwrap();
+    assert_eq!(be.endian, Endian::Big);
+    assert_eq!(
+        (be.start, be.end, be.table_offset),
+        (0x8000, 0x9_8000, 0x1_2340)
+    );
+    assert!(be.endian_flag_ok && be.marker_ok);
+
+    // The two flag words are reported, not assumed; a reversed range has no size.
+    let mut b = zimage(false, 0x016f_2818, 9, 4, 0);
+    b[0x30] ^= 1;
+    b[0x34] ^= 1;
+    let h = ArmZImage::parse(&b).unwrap();
+    assert!(!h.endian_flag_ok && !h.marker_ok);
+    assert_eq!(h.size(), None);
+
+    // Anything else at 0x24, a one-bit difference, short input and an arm64 image are not zImages.
+    assert_eq!(
+        ArmZImage::parse(&zimage(false, 0x016f_2819, 0, 0, 0)),
+        Err(Error::BadMagic)
+    );
+    assert_eq!(
+        ArmZImage::parse(&zimage(false, 0, 0, 0, 0)),
+        Err(Error::BadMagic)
+    );
+    assert_eq!(ArmZImage::parse(&arm64(0, 1, 0, 0)), Err(Error::BadMagic));
+    let ok = zimage(false, 0x016f_2818, 1, 2, 3);
+    assert_eq!(ArmZImage::parse(&ok[..0x3b]), Err(Error::Truncated));
+    assert_eq!(ArmZImage::parse(&ok[..0x3c]).map(|h| h.table_offset), Ok(3));
+}
+
+#[test]
+#[ignore = "arm.zimage.table: not built (M7); the meaning of the extension table is not documented in anything read"]
+fn arm_zimage_table() {}
 
 #[test]
 #[ignore = "uimage.header: not built (M7)"]
@@ -35,22 +916,6 @@ fn uimage_codes() {}
 #[test]
 #[ignore = "uimage.multi: not built (M7); blocked on a source (docs/sources.md)"]
 fn uimage_multi() {}
-
-#[test]
-#[ignore = "fdt.header: not built (M7)"]
-fn fdt_header() {}
-
-#[test]
-#[ignore = "fdt.walk: not built (M7)"]
-fn fdt_walk() {}
-
-#[test]
-#[ignore = "fit.configs: not built (M7)"]
-fn fit_configs() {}
-
-#[test]
-#[ignore = "fit.image: not built (M7)"]
-fn fit_image() {}
 
 #[test]
 #[ignore = "fit.hash: not built (M7)"]

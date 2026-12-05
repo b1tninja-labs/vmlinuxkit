@@ -1,8 +1,11 @@
 //! The `ident.*` rows of `ROADMAP.md`. Rows not built yet are `#[ignore]` stubs and are never deleted.
 
 mod common;
+#[path = "common/dtb.rs"]
+mod dtb;
 
 use common::{Bz, arm64, elf, leak, pe, put};
+use dtb::{Opts, build, node, pstr};
 use vmlinuxkit::{
     Arch, Compression, ElfType, Endian, Error, Kind, PageSize, PayloadFormat, identify,
 };
@@ -311,9 +314,65 @@ fn ident_hostile() {
 #[ignore = "ident.real: needs real inputs R1 to R6; set VMLINUXKIT_REAL_BZIMAGE to a real bzImage and run x86_real with --ignored"]
 fn ident_real() {}
 
+fn riscv_image(flags: u64, magic: u64, magic2: u32) -> Vec<u8> {
+    let mut b = vec![0u8; 64];
+    put(&mut b, 8, &0x20_0000u64.to_le_bytes());
+    put(&mut b, 0x10, &0x40_0000u64.to_le_bytes());
+    put(&mut b, 0x18, &flags.to_le_bytes());
+    put(&mut b, 0x20, &2u32.to_le_bytes());
+    put(&mut b, 0x30, &magic.to_le_bytes());
+    put(&mut b, 0x38, &magic2.to_le_bytes());
+    b
+}
+
 #[test]
-#[ignore = "ident.riscv: not built (M1)"]
-fn ident_riscv() {}
+fn ident_riscv() {
+    let r = identify(leak(riscv_image(0, 0x56_4353_4952, 0x0543_5352)));
+    assert_eq!(r.kind, Kind::RiscvImage);
+    assert_eq!(r.arch, Some(Arch::RiscV));
+    assert_eq!((r.bits, r.endian), (None, Some(Endian::Little)));
+    assert!(r.arm64.is_none() && r.issue.is_none());
+    let h = r.riscv.unwrap();
+    assert_eq!(
+        (h.text_offset, h.image_size, h.version),
+        (0x20_0000, 0x40_0000, 2)
+    );
+
+    // Endianness from bit 0 of the flags.
+    let r = identify(leak(riscv_image(1, 0, 0x0543_5352)));
+    assert_eq!(r.endian, Some(Endian::Big));
+    // magic2 alone, and the deprecated magic alone, both identify.
+    assert_eq!(
+        identify(&riscv_image(0, 0, 0x0543_5352)).kind,
+        Kind::RiscvImage
+    );
+    let old = identify(leak(riscv_image(0, 0x56_4353_4952, 0)));
+    assert_eq!(old.kind, Kind::RiscvImage);
+    assert!(old.riscv.unwrap().has_legacy_magic);
+    // Neither magic: nothing.
+    assert_eq!(identify(&riscv_image(0, 0, 0)).kind, Kind::Unknown);
+
+    // With an EFI stub: MZ, e_lfanew in the word at 0x3C, PE machine RISC-V 64. Still a RISC-V image.
+    let mut b = pe(0x5064, 0x40, true);
+    put(&mut b, 8, &0x20_0000u64.to_le_bytes());
+    put(&mut b, 0x10, &0x40_0000u64.to_le_bytes());
+    put(&mut b, 0x20, &2u32.to_le_bytes());
+    put(&mut b, 0x38, b"RSC\x05");
+    let r = identify(&b);
+    assert_eq!(r.kind, Kind::RiscvImage);
+    assert!(r.efi_stub.is_some());
+    assert_eq!((r.arch, r.bits), (Some(Arch::RiscV), Some(64)));
+    assert_eq!(r.riscv.unwrap().pe_offset, 0x40);
+
+    // The neighbours stay what they were: arm64 is not RISC-V and the reverse.
+    assert_eq!(identify(&arm64(0, 1, 0, 0)).kind, Kind::Arm64Image);
+    assert!(identify(&riscv_image(0, 0, 0x0543_5352)).arm64.is_none());
+    // Every truncation is Unknown or the kind, never a panic.
+    let full = riscv_image(0, 0, 0x0543_5352);
+    for len in 0..full.len() {
+        assert_eq!(identify(&full[..len]).kind, Kind::Unknown, "{len}");
+    }
+}
 
 #[test]
 #[ignore = "ident.arm-zimage: not built (M1); blocked on confirming the magic (row arm.zimage.magic)"]
@@ -323,9 +382,85 @@ fn ident_arm_zimage() {}
 #[ignore = "ident.uimage: not built (M1)"]
 fn ident_uimage() {}
 
+fn dtb_fit() -> Vec<u8> {
+    let t = node(
+        "",
+        vec![
+            node(
+                "images",
+                vec![node(
+                    "k",
+                    vec![pstr("type", "kernel"), pstr("arch", "arm64")],
+                )],
+            ),
+            node("configurations", vec![node("c", vec![pstr("kernel", "k")])]),
+        ],
+    );
+    build(&t, &Opts::default())
+}
+
+fn dtb_plain() -> Vec<u8> {
+    build(
+        &node("", vec![pstr("model", "board"), node("chosen", vec![])]),
+        &Opts::default(),
+    )
+}
+
 #[test]
-#[ignore = "ident.fdt-fit: not built (M1)"]
-fn ident_fdt_fit() {}
+fn ident_fdt_fit() {
+    let plain = dtb_plain();
+    let r = identify(&plain);
+    assert_eq!(r.kind, Kind::Fdt);
+    assert!(r.issue.is_none());
+    let h = r.fdt.unwrap();
+    assert_eq!((h.version, h.last_comp_version), (17, 16));
+    assert_eq!(h.totalsize as usize, plain.len());
+    assert_eq!((r.arch, r.bits, r.endian), (None, None, None));
+
+    let fit = dtb_fit();
+    let r = identify(&fit);
+    assert_eq!(r.kind, Kind::Fit);
+    assert!(r.issue.is_none());
+    assert_eq!(r.fdt.unwrap().totalsize as usize, fit.len());
+
+    // Only one of the two top-level nodes: a plain devicetree, not a damaged FIT.
+    let half = build(&node("", vec![node("images", vec![])]), &Opts::default());
+    let r = identify(&half);
+    assert_eq!((r.kind, r.issue), (Kind::Fdt, None));
+
+    // The magic matched but the header or the tree does not hold: still an FDT, with the reason.
+    let r = identify(&fit[..fit.len() - 1]);
+    assert_eq!((r.kind, r.issue), (Kind::Fdt, Some(Error::Truncated)));
+    assert!(r.fdt.is_some());
+    let r = identify(&fit[..4]);
+    assert_eq!((r.kind, r.issue), (Kind::Fdt, Some(Error::Truncated)));
+    assert!(r.fdt.is_none());
+    let mut old = fit.clone();
+    old[20..24].copy_from_slice(&16u32.to_be_bytes());
+    let r = identify(&old);
+    assert_eq!((r.kind, r.issue), (Kind::Fdt, Some(Error::Unsupported)));
+    // A token the format does not have inside the structure block.
+    let mut bad = fit.clone();
+    let st = u32::from_be_bytes(bad[8..12].try_into().unwrap()) as usize;
+    bad[st..st + 4].copy_from_slice(&7u32.to_be_bytes());
+    let r = identify(&bad);
+    assert_eq!((r.kind, r.issue), (Kind::Fdt, Some(Error::Malformed)));
+
+    // The little-endian spelling of the magic is not an FDT.
+    let mut le = plain.clone();
+    le[..4].copy_from_slice(&0xd00d_feedu32.to_le_bytes());
+    assert_eq!(identify(&le).kind, Kind::Unknown);
+    // Every truncation and a few corruptions: no panic, and a kind that starts with the magic.
+    for len in 0..fit.len() {
+        let k = identify(&fit[..len]).kind;
+        assert_eq!(k == Kind::Unknown, len < 4, "{len}");
+    }
+    for i in 4..fit.len() {
+        let mut c = fit.clone();
+        c[i] ^= 0xff;
+        let _ = identify(&c);
+    }
+}
 
 #[test]
 #[ignore = "ident.zboot: not built (M1); blocked on a source (docs/sources.md)"]

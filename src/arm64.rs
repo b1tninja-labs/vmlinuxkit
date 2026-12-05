@@ -18,6 +18,10 @@ pub enum PageSize {
 /// The 64-byte arm64 `Image` header (`Documentation/arch/arm64/booting`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Arm64Header {
+    /// The first code word (offset 0); `MZ` in its low half when the image is also an EFI stub.
+    pub code0: u32,
+    /// The second code word (offset 4).
+    pub code1: u32,
     /// `text_offset` as stored.
     pub text_offset: u64,
     /// `image_size` as stored; 0 marks an image older than v3.17.
@@ -56,6 +60,8 @@ impl Arm64Header {
             _ => PageSize::Unspecified,
         };
         Ok(Self {
+            code0: u32_le(d, 0)?,
+            code1: u32_le(d, 4)?,
             text_offset: u64_le(d, 8)?,
             image_size: u64_le(d, 0x10)?,
             flags,

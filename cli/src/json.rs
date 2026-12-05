@@ -38,6 +38,9 @@ fn kind(k: Kind) -> String {
     match k {
         Kind::X86Boot => "x86-boot".into(),
         Kind::Arm64Image => "arm64-image".into(),
+        Kind::RiscvImage => "riscv-image".into(),
+        Kind::Fdt => "fdt".into(),
+        Kind::Fit => "fit".into(),
         Kind::Elf => "elf".into(),
         Kind::Pe => "pe".into(),
         Kind::Compressed(c) => format!("compressed-{}", compression(c)),
