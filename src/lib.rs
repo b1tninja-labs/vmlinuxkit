@@ -9,10 +9,14 @@ mod error;
 mod fdt;
 mod fit;
 mod ident;
+mod kernel_info;
+mod loader;
 mod payload;
 mod pe;
 mod riscv;
+mod pe_image;
 mod x86;
+mod x86_efi;
 
 pub use arm::ArmZImage;
 pub use arm64::{Arm64Header, PageSize};
@@ -25,10 +29,14 @@ pub use fdt::{
 };
 pub use fit::{Configuration, Configurations, Fit, FitImage, Hash, Hashes, ImageData, Images};
 pub use ident::{Arch, Kind, Report, identify};
+pub use kernel_info::KernelInfo;
+pub use loader::BootLoader;
 pub use payload::{Compression, Payload, PayloadFormat, sniff_payload, sniff_wrapper};
 pub use pe::PeHeader;
 pub use riscv::RiscvHeader;
+pub use pe_image::{CompatEntries, CompatEntry, PeImage, PeSection};
 pub use x86::{LoadFlags, X86Setup, XLoadFlags};
+pub use x86_efi::EfiHandover;
 
 /// The name of this crate, as Cargo knows it.
 #[must_use]

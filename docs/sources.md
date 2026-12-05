@@ -108,8 +108,56 @@ The facts behind the rows built in the first slice were re-read from primary tex
   banner agrees with the header's version string; `e_lfanew` 0x40, machine 0x8664. This settles the `header.S` comment
   about `setup_sects` ("minus one"): boot.rst is right. Nothing from the file is kept in the repository.
 
-Not verified from primary text: the ARM zImage magic, the LoongArch header, FDT/FIT/uImage details (the rows are not built),
-and the x86 `type_of_loader` table (the crate surfaces only the raw byte).
+Not verified from primary text: the ARM zImage magic, the LoongArch header, FDT/FIT/uImage details (the rows are not built).
+The x86 `type_of_loader` table, `kernel_info` and the EFI stub's PE section table were verified later the same day (next
+section).
+
+## Re-verification for `x86.hdr.loader`, `x86.kernel-info` and `x86.pe` (2026-12-05)
+
+Re-read from raw text fetched with curl-equivalent requests from `raw.githubusercontent.com/torvalds/linux/<tag>/...`; the
+summarised `facts-boot` text was not used for any constant.
+
+- **`type_of_loader`, `ext_loader_ver`, `ext_loader_type`**: `Documentation/arch/x86/boot.rst` at **v6.12** and **v6.18**
+  (the "Assigned boot loader ids" table is byte-identical in both). Offsets 0x210, 0x226 (`ext_loader_ver`, 2.02+) and 0x227
+  (`ext_loader_type`, 2.02+); the id is `0xTV` with `T` the high nibble; `T = 0xE` means the id is `ext_loader_type + 0x10`
+  (worked example in the page: `0xE4`, `0x05`, `0x23` is `T = 0x15`, `V = 0x234`); the version is
+  `(type_of_loader & 0x0f) + (ext_loader_ver << 4)`; `ext_loader_type` is ignored unless `T` is 0xE. The assigned ids are
+  0 LILO, 1 Loadlin, 2 bootsect-loader, 3 Syslinux, 4 Etherboot/gPXE/iPXE, 5 ELILO, 7 GRUB, 8 U-Boot, 9 Xen, A Gujin,
+  B Qemu, C Arcturus Networks uCbootloader, D kexec-tools, E extended, F special (`0xFF` undefined), 10 reserved,
+  11 Minimal Linux Bootloader, 12 OVMF UEFI virtualization stack, 13 barebox. **Id 6 has no entry** (the old facts file
+  said "(6 none)", which agrees). Corrections to `facts-boot` 1h: none.
+- **`kernel_info`**: `boot.rst` v6.12 and v6.18, "The kernel_info" and "Details of the kernel_info Fields": `header` `LToP`
+  (0x506f544c) at 0, `size` at 4 (fixed part including the header, not the variable data), `size_total` at 8,
+  `setup_type_max` at 0xC; `kernel_info_offset` at 0x268 (2.15+) is "the offset from the beginning of the kernel image".
+  `arch/x86/boot/header.S` v6.12 emits `kernel_info_offset: .long ZO_kernel_info`, an offset inside the protected-mode image,
+  the same base as `payload_offset` (`ZO_input_data`). Both bases agree on the real kernel (below). The page's own
+  example lays out variable data as a 4-character magic, a `u32` size and the content. The consistency rule this crate
+  applies (`12 <= size <= size_total`, the whole structure inside the file) is the crate's, inferred from the two size
+  descriptions; the page does not state it. `setup_type_max` is read only when `size >= 16`.
+- **EFI handover**: `boot.rst` v6.12, `xloadflags` bits 2 and 3 ("given at `handover_offset`", "given at
+  `handover_offset + 0x200`") and "EFI Handover Protocol (deprecated)" ("`hdr->handover_offset` bytes from the beginning of
+  `startup_{32,64}`"). `header.S` writes 0 for `handover_offset` without `CONFIG_EFI_HANDOVER_PROTOCOL`; the crate treats 0
+  as absent on that basis alone.
+- **PE section table of the stub**: `arch/x86/boot/header.S` at **v6.12**, **v6.6** and **v6.18**: `MZ` at 0, `e_lfanew`
+  (a `.long pe_header`) at 0x3C, the COFF header with `NumberOfSections` and `SizeOfOptionalHeader = section_table -
+  optional_header`, a PE32+ optional header with six data directories, then 40-byte section headers `.setup`, `.compat`
+  (only `CONFIG_EFI_MIXED`), `.text`, `.data`, and `.sbat` (only `CONFIG_EFI_SBAT`, present in **v6.18**, absent in v6.12
+  and v6.6). `AddressOfEntryPoint` is `setup_size + ZO_efi_pe_entry`; RVA equals file offset for `.text` and `.data`.
+  The `.compat` content (version byte 1, size byte 8, `u16` machine 0x14c, `u32` entry point, a 0 sentinel) is defined only
+  by `header.S` (v6.12, v6.18). The generic PE layouts (COFF header, standard fields, 40-byte section header, the 96 section
+  loader limit, `Magic` 0x10B and 0x20B) are from `D:\reference\msdocs\extracted\pe-format.json` ("COFF File Header",
+  "Optional Header Standard Fields", "Section Table (Section Headers)"). The `.sbat` section is only located here; its
+  contents are `bootkit`'s to interpret.
+- **A real kernel** (the owner's WSL2 bzImage, 6.6.87.2, read in place and never copied): `LToP` is found at the protected-mode
+  start plus `kernel_info_offset` with `size` 16, `size_total` 16 and `setup_type_max` 0x80000009; the PE has three
+  sections (`.setup`, `.text`, `.data`, no `.compat`, no `.sbat`) with `.text` at RVA = file offset = `setup_size`, and the
+  entry point lies inside `.text`; `XLF_EFI_HANDOVER_64` is set and `XLF_EFI_HANDOVER_32` is not. This is one kernel,
+  so `x86.real` stays open. Its `type_of_loader` is 0 as built (a loader writes it at boot), which proves nothing about
+  the table.
+
+Not read: `arch/x86/boot/tools/build.c` and `bootparam.h` (rate limited on the first attempt; not needed for these rows); how
+distributions append `.sbat` to kernels older than v6.18; whether any kernel emits `.compat` entries with a version other
+than 1.
 
 ## What the catalog already gives, and what it does not
 
@@ -178,4 +226,5 @@ copied.
 - LoongArch header at a pinned tag; ARM `head.S` zImage magic; arm 32-bit `head.S` (rate limited); legacy uImage multi-file
   layout; FitSpec chapter 5; zboot header; IKHEADERS detail; build-id note generation; 32-bit x86 relocations;
   architectures other than x86, arm, arm64, RISC-V and LoongArch.
-- The `PE`/`COFF` text of `pe-format.json` for the sections the stub uses (`.setup`, `.compat`, `.sbat`, `.linux`).
+- The `PE`/`COFF` text of `pe-format.json` for `.linux` and the other UKI sections (the stub's own `.setup`, `.compat`
+  and `.sbat` are read, see above).

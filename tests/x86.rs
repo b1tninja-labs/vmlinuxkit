@@ -287,16 +287,398 @@ fn x86_real() {
     if let (Some(pe), Some(x)) = (report.efi_stub, s.xloadflags) {
         assert_eq!(pe.machine == 0x8664, x.kernel_64);
     }
+    // The loader, kernel_info and PE section table of the same file (the loader byte is whatever the build left).
+    let _ = s.boot_loader();
+    if let Some(k) = s.kernel_info(&data).expect("kernel_info") {
+        assert!(k.size >= 12 && k.size_total >= k.size);
+    }
+    if report.efi_stub.is_some() {
+        let pe = vmlinuxkit::PeImage::parse(&data).expect("PE image");
+        let text = pe.section(b".text").expect(".text");
+        assert!(text.virtual_address <= pe.entry_rva);
+        assert!(pe.entry_file_offset().is_some());
+        assert!(pe.section(b".setup").is_some());
+    }
+}
+
+/// A bzImage with the loader bytes `type_of_loader`, `ext_loader_ver` (0x226) and `ext_loader_type` (0x227).
+fn with_loader(protocol: u16, t: u8, ver: u8, ext: u8) -> Vec<u8> {
+    let mut img = Bz {
+        protocol,
+        loader: t,
+        ..Bz::default()
+    }
+    .build();
+    img[0x226] = ver;
+    img[0x227] = ext;
+    img
 }
 
 #[test]
-#[ignore = "x86.hdr.loader: not built (M2); only the raw byte is surfaced"]
-fn x86_hdr_loader() {}
+fn x86_hdr_loader() {
+    // The assigned ids, typed from the table in boot.rst (v6.12 and v6.18 agree); `T` is the high nibble.
+    let assigned: [(u8, &str); 16] = [
+        (0x0, "LILO"),
+        (0x1, "Loadlin"),
+        (0x2, "bootsect-loader"),
+        (0x3, "Syslinux"),
+        (0x4, "Etherboot/gPXE/iPXE"),
+        (0x5, "ELILO"),
+        (0x7, "GRUB"),
+        (0x8, "U-Boot"),
+        (0x9, "Xen"),
+        (0xa, "Gujin"),
+        (0xb, "Qemu"),
+        (0xc, "Arcturus Networks uCbootloader"),
+        (0xd, "kexec-tools"),
+        (0x11, "Minimal Linux Bootloader"),
+        (0x12, "OVMF UEFI virtualization stack"),
+        (0x13, "barebox"),
+    ];
+    for (id, name) in assigned {
+        // Ids up to 0xD are the high nibble; larger ids go through 0xE and `ext_loader_type = id - 0x10`.
+        let img = if id <= 0xd {
+            with_loader(0x020f, (id << 4) | 0x3, 0, 0)
+        } else {
+            with_loader(0x020f, 0xe3, 0, id - 0x10)
+        };
+        let l = parse(&img).boot_loader();
+        assert_eq!(l.id, Some(u16::from(id)), "{name}");
+        assert_eq!(l.name, Some(name));
+        assert_eq!(l.version, Some(3));
+        assert!(!l.undefined);
+    }
+
+    // The worked example in boot.rst: T = 0x15, V = 0x234 is 0xE4, ext_loader_type 0x05, ext_loader_ver 0x23.
+    let l = parse(&with_loader(0x020f, 0xe4, 0x23, 0x05)).boot_loader();
+    assert_eq!((l.raw, l.id, l.version), (0xe4, Some(0x15), Some(0x234)));
+    assert_eq!(
+        l.name, None,
+        "0x15 is not assigned: the number is the report"
+    );
+
+    // Unassigned and reserved ids carry a number and no name; id 6 has no table entry, 0x10 is reserved.
+    let l = parse(&with_loader(0x020f, 0x60, 0, 0)).boot_loader();
+    assert_eq!((l.id, l.name), (Some(6), None));
+    let l = parse(&with_loader(0x020f, 0xe0, 0, 0)).boot_loader();
+    assert_eq!((l.id, l.name), (Some(0x10), None));
+    let l = parse(&with_loader(0x020f, 0xe0, 0, 0xff)).boot_loader();
+    assert_eq!(l.id, Some(0x10f));
+
+    // 0xFF is "undefined", with no id and no version.
+    let l = parse(&with_loader(0x020f, 0xff, 7, 7)).boot_loader();
+    assert!(l.undefined);
+    assert_eq!((l.id, l.name, l.version), (None, None, None));
+
+    // ext_loader_ver widens the version for any loader, and ext_loader_type is ignored unless T is 0xE.
+    let l = parse(&with_loader(0x020f, 0x75, 0x02, 0x13)).boot_loader();
+    assert_eq!(
+        (l.id, l.name, l.version),
+        (Some(7), Some("GRUB"), Some(0x25))
+    );
+
+    // Before 2.02 there are no extended fields: the bytes there are not read, and an 0xE? id cannot be resolved.
+    let img = with_loader(0x0201, 0xe4, 0x23, 0x05);
+    let s = parse(&img);
+    assert_eq!((s.ext_loader_ver, s.ext_loader_type), (None, None));
+    let l = s.boot_loader();
+    assert_eq!((l.id, l.version), (None, Some(4)));
+    let s = parse(common::leak(with_loader(0x0202, 0xe4, 0x23, 0x05)));
+    assert_eq!((s.ext_loader_ver, s.ext_loader_type), (Some(0x23), Some(5)));
+}
+
+/// An x86-64 bzImage with the EFI stub laid out the way `header.S` (v6.12, `CONFIG_EFI_MIXED`, and v6.18's
+/// `.sbat`) lays it out: `MZ`, `e_lfanew` 0x40, a PE32+ optional header with six data directories, then
+/// `.setup`, `.compat`, `.text`, `.data` and (when `sbat`) `.sbat`. The setup is 0x2000 bytes (15 sectors).
+fn pe_bz(sbat: bool) -> Vec<u8> {
+    let mut b = Bz {
+        xloadflags: 0x0b,
+        ..Bz::default()
+    }
+    .build();
+    b.resize(0x2100, 0);
+    let w16 = |b: &mut Vec<u8>, at: usize, v: u16| common::put(b, at, &v.to_le_bytes());
+    let w32 = |b: &mut Vec<u8>, at: usize, v: u32| common::put(b, at, &v.to_le_bytes());
+    common::put(&mut b, 0, b"MZ");
+    common::put(&mut b, 0x38, b"\xb6\x82\x00\x00"); // LINUX_PE_MAGIC's place; not read
+    w32(&mut b, 0x3c, 0x40);
+    common::put(&mut b, 0x40, b"PE\0\0");
+    w16(&mut b, 0x44, 0x8664); // Machine: AMD64
+    w16(&mut b, 0x46, if sbat { 5 } else { 4 }); // NumberOfSections
+    w16(&mut b, 0x54, 160); // SizeOfOptionalHeader
+    w16(&mut b, 0x58, 0x20b); // PE32+
+    w32(&mut b, 0x58 + 16, 0x2010); // AddressOfEntryPoint
+    // Section table at 0x58 + 160. Each header: name, VirtualSize, VirtualAddress, SizeOfRawData, PointerToRawData.
+    let mut at = 0x58 + 160;
+    let mut section =
+        |b: &mut Vec<u8>, name: &[u8], vs: u32, va: u32, raw: u32, ptr: u32, ch: u32| {
+            common::put(b, at, name);
+            w32(b, at + 8, vs);
+            w32(b, at + 12, va);
+            w32(b, at + 16, raw);
+            w32(b, at + 20, ptr);
+            w32(b, at + 36, ch);
+            at += 40;
+        };
+    section(&mut b, b".setup", 0x800, 0x1000, 0x800, 0x1000, 0x4200_0040);
+    section(&mut b, b".compat", 9, 0x1800, 9, 0x1800, 0x4200_0040);
+    section(&mut b, b".text", 0x40, 0x2000, 0x40, 0x2000, 0x6000_0020);
+    section(&mut b, b".data", 0x100, 0x2040, 0x8, 0x2040, 0xc000_0040);
+    if sbat {
+        section(&mut b, b".sbat", 3, 0x2048, 3, 0x2048, 0x4200_0040);
+        common::put(&mut b, 0x2048, b"sb\n");
+    }
+    // The .compat payload: version 1, size 8, IA-32, entry point, then the sentinel.
+    common::put(&mut b, 0x1800, &[1, 8, 0x4c, 0x01, 0x20, 0x20, 0, 0, 0]);
+    b
+}
 
 #[test]
-#[ignore = "x86.pe: not built (M2); only the machine is read; sections need the pekit seam (owner decision D1)"]
-fn x86_pe() {}
+fn x86_pe() {
+    use vmlinuxkit::PeImage;
+    for sbat in [false, true] {
+        let img = pe_bz(sbat);
+        let pe = PeImage::parse(&img).unwrap();
+        assert_eq!(
+            (pe.pe_offset, pe.machine, pe.optional_magic),
+            (0x40, 0x8664, 0x20b)
+        );
+        assert_eq!(pe.section_count, if sbat { 5 } else { 4 });
+        assert_eq!(pe.entry_rva, 0x2010);
+        // `name()` borrows each temporary section, so compare through owned copies.
+        let owned: Vec<Vec<u8>> = pe.sections().map(|s| s.name().to_vec()).collect();
+        let want: &[&[u8]] = if sbat {
+            &[b".setup", b".compat", b".text", b".data", b".sbat"]
+        } else {
+            &[b".setup", b".compat", b".text", b".data"]
+        };
+        assert_eq!(owned.iter().map(Vec::as_slice).collect::<Vec<_>>(), want);
+
+        let text = pe.section(b".text").unwrap();
+        assert_eq!(
+            (
+                text.virtual_address,
+                text.size_of_raw_data,
+                text.pointer_to_raw_data
+            ),
+            (0x2000, 0x40, 0x2000)
+        );
+        assert_eq!(text.characteristics, 0x6000_0020);
+        assert_eq!(text.raw_data(&img).unwrap().len(), 0x40);
+        assert_eq!(pe.section(b".sbat").is_some(), sbat);
+        if sbat {
+            assert_eq!(
+                pe.section(b".sbat").unwrap().raw_data(&img).unwrap(),
+                b"sb\n"
+            );
+        }
+        assert!(pe.section(b".nope").is_none());
+        assert_eq!(pe.section_at(99), None);
+        // The entry point is inside .text, at the same file offset because the stub maps RVA to file offset.
+        assert_eq!(pe.entry_file_offset(), Some(0x2010));
+        let compat: Vec<_> = pe.compat_entries().collect();
+        assert_eq!(compat.len(), 1);
+        assert_eq!((compat[0].machine, compat[0].entry_rva), (0x14c, 0x2020));
+
+        // The setup header of the same file agrees: MZ is still an x86 kernel and the PE machine is x86-64.
+        let r = vmlinuxkit::identify(&img);
+        assert_eq!(r.kind, vmlinuxkit::Kind::X86Boot);
+        let s = r.x86.unwrap();
+        assert_eq!(r.efi_stub.unwrap().machine, 0x8664);
+        assert!(s.xloadflags.unwrap().kernel_64);
+        let h = s.efi_handover().unwrap();
+        // handover_offset is 0x1000 in the fixture; xloadflags 0x0b sets bits 0, 1 and 3 but not bit 2.
+        assert_eq!((h.entry_32, h.entry_64), (None, Some(0x1200)));
+    }
+
+    // Handover flags are independent.
+    let mut img = pe_bz(false);
+    img[0x236] = 0x04;
+    let h = parse(&img).efi_handover().unwrap();
+    assert_eq!((h.entry_32, h.entry_64), (Some(0x1000), None));
+    img[0x236] = 0x0c;
+    let h = parse(&img).efi_handover().unwrap();
+    assert_eq!((h.entry_32, h.entry_64), (Some(0x1000), Some(0x1200)));
+    img[0x236] = 0x01;
+    assert_eq!(parse(&img).efi_handover(), None, "no handover flag");
+    img[0x236] = 0x0c;
+    img[0x264..0x268].fill(0);
+    assert_eq!(parse(&img).efi_handover(), None, "handover_offset 0");
+    img[0x206] = 0x0a; // protocol 2.10: no handover_offset yet
+    img[0x207] = 0x02;
+    assert_eq!(parse(&img).efi_handover(), None);
+
+    // The entry RVA outside every section maps to nothing; so does one in a section cut off by the file end.
+    let mut img = pe_bz(false);
+    img[0x68..0x6c].copy_from_slice(&0x9000u32.to_le_bytes());
+    assert_eq!(PeImage::parse(&img).unwrap().entry_file_offset(), None);
+    img[0x68..0x6c].copy_from_slice(&0x203fu32.to_le_bytes());
+    assert_eq!(
+        PeImage::parse(&img).unwrap().entry_file_offset(),
+        Some(0x203f)
+    );
+    img[0x68..0x6c].copy_from_slice(&0x2040u32.to_le_bytes());
+    // 0x2040 is in .data (raw size 8), and its file offset is the same.
+    assert_eq!(
+        PeImage::parse(&img).unwrap().entry_file_offset(),
+        Some(0x2040)
+    );
+}
 
 #[test]
-#[ignore = "x86.kernel-info: not built (M2)"]
-fn x86_kernel_info() {}
+fn x86_pe_hostile() {
+    use vmlinuxkit::PeImage;
+    let good = pe_bz(true);
+    assert!(PeImage::parse(&good).is_ok());
+    let patch = |f: &dyn Fn(&mut Vec<u8>)| {
+        let mut b = good.clone();
+        f(&mut b);
+        PeImage::parse(common::leak(b)).map(|p| p.section_count)
+    };
+    assert_eq!(patch(&|b| b[0] = b'X'), Err(Error::BadMagic));
+    assert_eq!(patch(&|b| b[0x40] = b'X'), Err(Error::BadMagic));
+    assert_eq!(
+        patch(&|b| b[0x58] = 0x0c),
+        Err(Error::BadMagic),
+        "optional magic"
+    );
+    // e_lfanew beyond the file, or so large that adding to it would overflow.
+    for v in [0x2100u32, 0x20fe, u32::MAX, u32::MAX - 3] {
+        assert_eq!(
+            patch(&|b| b[0x3c..0x40].copy_from_slice(&v.to_le_bytes())),
+            Err(Error::OutOfRange),
+            "{v:#x}"
+        );
+    }
+    // More than 96 sections is refused, as is a table that runs past the file.
+    assert_eq!(patch(&|b| b[0x46] = 97), Err(Error::OutOfRange));
+    assert_eq!(
+        patch(&|b| b[0x46..0x48].copy_from_slice(&u16::MAX.to_le_bytes())),
+        Err(Error::OutOfRange)
+    );
+    assert_eq!(patch(&|b| b[0x46] = 96), Ok(96));
+    assert_eq!(
+        patch(&|b| b.truncate(0x58 + 160 + 4 * 40 + 39)),
+        Err(Error::OutOfRange)
+    );
+    // An optional header too small for the entry point, or longer than the file.
+    assert_eq!(patch(&|b| b[0x54] = 19), Err(Error::OutOfRange));
+    assert_eq!(
+        patch(&|b| b[0x54..0x56].copy_from_slice(&u16::MAX.to_le_bytes())),
+        Err(Error::OutOfRange)
+    );
+    // Every prefix of the image is handled without a panic, and a section whose raw data runs off the file
+    // reports an error rather than a slice.
+    for n in 0..good.len().min(0x300) {
+        if let Ok(pe) = PeImage::parse(&good[..n]) {
+            for s in pe.sections() {
+                let _ = s.raw_data(&good[..n]);
+            }
+            let _ = pe.entry_file_offset();
+            let _ = pe.compat_entries().count();
+        }
+    }
+    let mut b = good.clone();
+    b[0x58 + 160 + 40 * 2 + 16..0x58 + 160 + 40 * 2 + 20].copy_from_slice(&u32::MAX.to_le_bytes());
+    b[0x58 + 160 + 40 * 2 + 20..0x58 + 160 + 40 * 2 + 24].copy_from_slice(&u32::MAX.to_le_bytes());
+    let pe = PeImage::parse(&b).unwrap();
+    assert_eq!(
+        pe.section(b".text").unwrap().raw_data(&b),
+        Err(Error::OutOfRange)
+    );
+    assert_eq!(pe.entry_file_offset(), None);
+
+    // .compat: an unknown version or size ends the list instead of being guessed at; a missing sentinel is fine.
+    let mut b = good.clone();
+    b[0x1800] = 2;
+    assert_eq!(PeImage::parse(&b).unwrap().compat_entries().count(), 0);
+    let mut b = good.clone();
+    b[0x1801] = 9;
+    assert_eq!(PeImage::parse(&b).unwrap().compat_entries().count(), 0);
+    let mut b = good.clone();
+    b[0x1808] = 1; // a second entry that is cut off by the 9-byte section
+    assert_eq!(PeImage::parse(&b).unwrap().compat_entries().count(), 1);
+}
+
+/// Appends a `kernel_info` at protected-mode offset `rel` (0x2000 is where the protected-mode code starts).
+fn with_kernel_info(rel: u32, words: &[u32], var: &[u8]) -> Vec<u8> {
+    let mut img = Bz::default().build();
+    img[0x268..0x26c].copy_from_slice(&rel.to_le_bytes());
+    let at = 0x2000 + rel as usize;
+    let mut blob = b"LToP".to_vec();
+    for w in words {
+        blob.extend_from_slice(&w.to_le_bytes());
+    }
+    blob.extend_from_slice(var);
+    if img.len() < at + blob.len() {
+        img.resize(at + blob.len(), 0);
+    }
+    common::put(&mut img, at, &blob);
+    img
+}
+
+#[test]
+fn x86_kernel_info() {
+    // size 16 (header, size, size_total, setup_type_max), size_total 16 + 12 bytes of variable data.
+    let var = b"ABCD\x0c\0\0\0xyzw";
+    let img = with_kernel_info(0x100, &[16, 28, 3], var);
+    let k = parse(&img).kernel_info(&img).unwrap().unwrap();
+    assert_eq!(k.offset, 0x2100);
+    assert_eq!((k.size, k.size_total), (16, 28));
+    assert_eq!(k.setup_type_max, Some(3));
+    assert_eq!(k.variable, &var[..12]);
+
+    // A smaller fixed part has no setup_type_max.
+    let img = with_kernel_info(0x100, &[12, 12], b"");
+    let k = parse(&img).kernel_info(&img).unwrap().unwrap();
+    assert_eq!((k.size, k.size_total, k.setup_type_max), (12, 12, None));
+    assert_eq!(k.variable, b"");
+
+    // The offset is from the protected-mode start, which depends on setup_sects.
+    let mut img = with_kernel_info(0x100, &[16, 16, 9], b"");
+    img[0x1f1] = 14;
+    img.copy_within(0x2100..0x2110, 0x1e00 + 0x100);
+    let s = parse(&img);
+    assert_eq!(s.kernel_info(&img).unwrap().unwrap().offset, 0x1e00 + 0x100);
+
+    // Before protocol 2.15 there is no field, so nothing is read.
+    let mut img = with_kernel_info(0x100, &[16, 16, 3], b"");
+    img[0x206..0x208].copy_from_slice(&0x020eu16.to_le_bytes());
+    assert_eq!(parse(&img).kernel_info(&img), Ok(None));
+
+    // Hostile values: no magic, inconsistent sizes, and ranges that leave the file are errors, never reads.
+    let img = with_kernel_info(0x100, &[16, 16, 3], b"");
+    let mut bad = img.clone();
+    bad[0x2100] = b'X';
+    assert_eq!(parse(&bad).kernel_info(&bad), Err(Error::BadMagic));
+    for words in [
+        [11u32, 16, 0],    // size smaller than the three fixed words
+        [16, 15, 0],       // size_total smaller than size
+        [16, u32::MAX, 0], // size_total beyond the file
+        [u32::MAX, u32::MAX, 0],
+    ] {
+        let img = with_kernel_info(0x100, &words, b"");
+        assert_eq!(
+            parse(&img).kernel_info(&img),
+            Err(Error::OutOfRange),
+            "{words:?}"
+        );
+    }
+    for rel in [u32::MAX, 0x0fff_ffff, 0x10_0000] {
+        let mut img = img.clone();
+        img[0x268..0x26c].copy_from_slice(&rel.to_le_bytes());
+        assert_eq!(
+            parse(&img).kernel_info(&img),
+            Err(Error::OutOfRange),
+            "{rel:#x}"
+        );
+    }
+    // A file that ends inside the fixed part.
+    let short = &img[..0x2100 + 10];
+    assert_eq!(parse(short).kernel_info(short), Err(Error::OutOfRange));
+    // size_total reaching exactly the end is fine; one more byte is not.
+    let img = with_kernel_info(0x100, &[16, 20, 3], b"abcd");
+    assert!(parse(&img).kernel_info(&img).unwrap().is_some());
+    let cut = &img[..img.len() - 1];
+    assert_eq!(parse(cut).kernel_info(cut), Err(Error::OutOfRange));
+}
