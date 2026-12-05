@@ -246,6 +246,41 @@ copied.
   `LINUX_PE_MAGIC` at 56 and `pe_header` at 60 without a value for `LINUX_PE_MAGIC`; `asm/image.h` at v6.12 does not exist (404).
   The conflict stays open.
 
+## Payload rows re-verified (2026-12-05)
+
+- **ARM zImage inflated size and appended devicetree** (`arch/arm/boot/compressed/head.S`, tag `v6.12`, fetched with curl from
+  `https://raw.githubusercontent.com/torvalds/linux/v6.12/arch/arm/boot/compressed/head.S`, 39017 bytes; also `piggy_data.S`,
+  `misc.c`, `Makefile` at the same tag). Read: the macro `get_inflated_image_size` loads the word at `.Linflated_image_size_offset`
+  (`.long (input_data_end - 4) - .`) and assembles the value byte by byte, lowest address least significant (`get_unaligned_le32`),
+  so the inflated size is the little-endian `u32` in the last four bytes of the compressed stream, `input_data` to
+  `input_data_end` (`piggy_data.S` places `input_data_end` right after the `.incbin`). `head.S` then compares the word at `_edata`
+  with `OF_DT_MAGIC` (`0xedfe0dd0` as a little-endian word, `0xd00dfeed` in a `__ARMEB__` build: the same bytes `d0 0d fe ed`, the
+  big-endian devicetree magic) and, if it matches, reads the tree's size from the word after it (`be32tocpu`). The header words at
+  0x28 and 0x2C are `_magic_start` and `_magic_end` (the comments say "absolute load/run zImage address" and "zImage end
+  address"), and `vmlinux.lds.S` at the same tag (re-fetched, 3410 bytes) has `_magic_start = ZIMAGE_MAGIC(_start)` and `_magic_end = ZIMAGE_MAGIC(_edata)`, so the tree sits `end - start`
+  bytes into the file when the image is linked at `start`. That last step (file offset equals `_edata - _start`) is derived from
+  the two sources, not stated by either.
+  Not read: how the build appends the size (`size_append` in `scripts/Makefile.lib`; the fetch was rate limited, HTTP 429, and a
+  second try was too). The consumer side above is what the row needs. The stream's end is not the file's end (`input_data_end` is
+  followed by `.got` and `.data` before `_edata`) and cannot be found without decoding, so `arm_inflated_size` takes the stream
+  the caller isolated.
+- **Zstandard frame header** (RFC 8878, current, obsoletes RFC 8478, updated by RFC 9659 which was not read). `rfc_errata RFC8878`
+  run first: 3 verified errata (EID 6441 Appendix A tables, EID 6442 the repeat-offset example in section 3.1.1.5, EID 7297 the
+  literals size ranges in section 3.1.1.3.1.1); none touches section 3.1.1.1. Read: section 3.1.1 (magic `0xFD2FB528`
+  little-endian), 3.1.1.1 and its subsections (descriptor bits, Table 4 content size field sizes, Table 5 dictionary id sizes,
+  window formula `windowLog = 10 + Exponent`, `windowAdd = (windowBase / 8) * Mantissa`, Table 7 with the 256 offset of the
+  two-byte size, the reserved bit that a decoder must check, the unused bit it must not interpret) and 3.1.2 (skippable frames,
+  magic `0x184D2A5?`, not parsed). Expected values in the test come from python-zstandard 0.25
+  (`zstandard.get_frame_parameters`, which reads the header with libzstd) run over the same header bytes, so the check is against
+  an independent implementation; libzstd refuses the RFC's largest window (exponent 31, mantissa 7), so that one value is the RFC's
+  own figure, `(1 << 41) + 7 * (1 << 38)`.
+- **`payload.sniff-scan`, real leg** (heuristic policy step 2, one kernel): the owner's WSL2 bzImage (6.6.87.2, gzip payload) was
+  scanned with `PayloadScan`: 4 candidates. The first, at the header's `payload_offset`, inflates (python `zlib`, gzip wrapper) to an
+  ELF; the second is a chance `1f 8b 08` that zlib refuses ("unknown header flags set"), which the scan also marks `header_ok:
+  false`; the other two (a `89 4c 5a` and a `5d 00 00 00`, 13.5 MB and 13.9 MB in) are chance matches inside the compressed data and
+  carry no header evidence. So a signature alone is a weak signal, and only a decompression to a kernel confirms a candidate.
+  One gzip kernel does not close the row (R2, R3).
+
 ## Not read yet
 
 - LoongArch header at a pinned tag; ARM `head.S` zImage magic; arm 32-bit `head.S` (rate limited); legacy uImage multi-file

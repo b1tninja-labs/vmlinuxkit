@@ -5,6 +5,7 @@ mod arm;
 mod arm64;
 mod bytes;
 mod crc32;
+mod decompress;
 mod elf;
 mod error;
 mod fdt;
@@ -17,14 +18,18 @@ mod payload;
 mod pe;
 mod pe_image;
 mod riscv;
+mod scan;
 mod uimage;
+mod validate;
 mod x86;
 mod x86_efi;
+mod zstd;
 
-pub use arm::ArmZImage;
+pub use arm::{AppendedDtb, ArmZImage, arm_inflated_size};
 pub use arm64::{Arm64Header, PageSize};
 pub use bytes::Endian;
 pub use crc32::{Crc32, crc32};
+pub use decompress::{DecompressError, Decompressor, Output, PayloadError, decompress_into};
 pub use elf::{ElfHeader, ElfType};
 pub use error::Error;
 pub use fdt::{
@@ -40,12 +45,15 @@ pub use payload::{Compression, Payload, PayloadFormat, sniff_payload, sniff_wrap
 pub use pe::PeHeader;
 pub use pe_image::{CompatEntries, CompatEntry, PeImage, PeSection};
 pub use riscv::RiscvHeader;
+pub use scan::{Candidate, MAX_CANDIDATES, PayloadScan};
 pub use uimage::{
     UIMAGE_HEADER_LEN, UIMAGE_MAGIC, UIMAGE_NAME_LEN, UImageHeader, uimage_arch_name,
     uimage_comp_name, uimage_os_name, uimage_type_name,
 };
+pub use validate::{ImageClass, ValidateError, Validated, validate_payload};
 pub use x86::{LoadFlags, X86Setup, XLoadFlags};
 pub use x86_efi::EfiHandover;
+pub use zstd::{ZSTD_MAGIC, ZstdFrameHeader};
 
 /// The name of this crate, as Cargo knows it.
 #[must_use]
