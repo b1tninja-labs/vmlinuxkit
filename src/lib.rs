@@ -3,20 +3,29 @@
 
 mod arm64;
 mod bytes;
+mod crc32;
 mod elf;
 mod error;
+mod gzip;
 mod ident;
 mod payload;
 mod pe;
+mod uimage;
 mod x86;
 
 pub use arm64::{Arm64Header, PageSize};
 pub use bytes::Endian;
+pub use crc32::{Crc32, crc32};
 pub use elf::{ElfHeader, ElfType};
 pub use error::Error;
+pub use gzip::{GzipHeader, GzipMember, GzipTrailer};
 pub use ident::{Arch, Kind, Report, identify};
 pub use payload::{Compression, Payload, PayloadFormat, sniff_payload, sniff_wrapper};
 pub use pe::PeHeader;
+pub use uimage::{
+    UIMAGE_HEADER_LEN, UIMAGE_MAGIC, UIMAGE_NAME_LEN, UImageHeader, uimage_arch_name,
+    uimage_comp_name, uimage_os_name, uimage_type_name,
+};
 pub use x86::{LoadFlags, X86Setup, XLoadFlags};
 
 /// The name of this crate, as Cargo knows it.

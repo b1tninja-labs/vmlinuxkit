@@ -24,13 +24,7 @@ fn arm_zimage_header() {}
 #[ignore = "arm.zimage.magic: not built (M7); blocked on a source (docs/sources.md)"]
 fn arm_zimage_magic() {}
 
-#[test]
-#[ignore = "uimage.header: not built (M7)"]
-fn uimage_header() {}
-
-#[test]
-#[ignore = "uimage.codes: not built (M7)"]
-fn uimage_codes() {}
+// `uimage.header` and `uimage.codes` are built: their tests moved to `tests/uimage.rs`.
 
 #[test]
 #[ignore = "uimage.multi: not built (M7); blocked on a source (docs/sources.md)"]

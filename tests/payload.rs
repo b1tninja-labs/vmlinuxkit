@@ -3,7 +3,10 @@
 mod common;
 
 use common::Bz;
-use vmlinuxkit::{Compression, Error, PayloadFormat, X86Setup, sniff_payload};
+use vmlinuxkit::{
+    Compression, Crc32, Error, GzipHeader, GzipMember, GzipTrailer, PayloadFormat, X86Setup, crc32,
+    sniff_payload,
+};
 
 #[test]
 fn payload_locate() {
@@ -128,13 +131,122 @@ fn payload_sniff() {
 #[ignore = "payload.sniff-scan: not built (M3); a search, validated by decompressing (real input R1, R2, R3)"]
 fn payload_sniff_scan() {}
 
-#[test]
-#[ignore = "payload.gzip-header: not built (M3)"]
-fn payload_gzip_header() {}
+/// A gzip member with every optional part, emitted independently with Python's `zlib` (header typed
+/// from RFC 1952 section 2.3, DEFLATE body and trailer from `zlib`): FLG 0x1e (FHCRC, FEXTRA, FNAME,
+/// FCOMMENT), MTIME 0x12345678, XFL 2, OS 3, one empty "Ab" subfield, the name "k.bin", the comment
+/// "hi", CRC-16 0xd521.
+fn gzip_member() -> Vec<u8> {
+    let mut m = vec![0x1f, 0x8b, 8, 0x1e, 0x78, 0x56, 0x34, 0x12, 2, 3];
+    m.extend_from_slice(&[4, 0, b'A', b'b', 0, 0]);
+    m.extend_from_slice(b"k.bin\0hi\0");
+    m.extend_from_slice(&[0x21, 0xd5]);
+    m.extend_from_slice(&[
+        0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0xc8, 0x4e, 0x2d, 0xca, 0x4b, 0xcd, 0x01, 0x00,
+    ]);
+    m.extend_from_slice(&0x2fe2_c02eu32.to_le_bytes());
+    m.extend_from_slice(&12u32.to_le_bytes());
+    m
+}
 
 #[test]
-#[ignore = "payload.crc32: not built (M3)"]
-fn payload_crc32() {}
+fn payload_gzip_header() {
+    let m = gzip_member();
+    let g = GzipMember::parse(&m).unwrap();
+    let h = g.header;
+    assert_eq!(h.flags, 0x1e);
+    assert!(!h.is_text());
+    assert_eq!(h.mtime, 0x1234_5678);
+    assert_eq!((h.xfl, h.os), (2, 3));
+    assert_eq!(h.extra, Some(&[b'A', b'b', 0, 0][..]));
+    assert_eq!(h.name, Some(&b"k.bin"[..]));
+    assert_eq!(h.comment, Some(&b"hi"[..]));
+    assert_eq!(h.header_crc16, Some(0xd521));
+    assert_eq!(h.header_crc_ok, Some(true));
+    assert_eq!(h.data_offset, 10 + 6 + 6 + 3 + 2);
+    assert_eq!(g.trailer.crc32, 0x2fe2_c02e);
+    assert_eq!(g.trailer.isize, 12);
+    assert_eq!(g.deflate_data(&m).unwrap().len(), 14);
+    assert!(g.trailer.verify(b"hello kernel"));
+    assert!(!g.trailer.verify(b"hello kernel!"));
+    assert!(!g.trailer.verify(b"hello kernex"));
+
+    // A corrupted header byte is caught by the header CRC-16, not by the parser.
+    let mut bad = m.clone();
+    bad[8] ^= 1;
+    assert_eq!(
+        GzipMember::parse(&bad).unwrap().header.header_crc_ok,
+        Some(false)
+    );
+
+    // A plain header: no optional parts.
+    let mut plain = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3];
+    plain.extend_from_slice(&[0x03, 0x00]);
+    plain.extend_from_slice(&[0; 8]);
+    let g = GzipMember::parse(&plain).unwrap();
+    assert_eq!(g.header.data_offset, 10);
+    assert_eq!(g.header.extra, None);
+    assert_eq!(g.header.name, None);
+    assert_eq!(g.header.header_crc_ok, None);
+    plain[3] = 1;
+    assert!(GzipHeader::parse(&plain).unwrap().is_text());
+}
+
+#[test]
+fn payload_gzip_header_hostile() {
+    let m = gzip_member();
+    // Every prefix either parses to something self-consistent or errors; none panics.
+    for n in 0..m.len() {
+        if let Ok(g) = GzipMember::parse(&m[..n]) {
+            assert!(g.header.data_offset <= n - 8);
+        }
+    }
+    assert_eq!(GzipHeader::parse(&m[..9]), Err(Error::Truncated));
+    // Bad ID, bad method, reserved flag bits.
+    for (i, v) in [(0, 0x1e), (1, 0x8c), (2, 7), (3, 0x20), (3, 0x80)] {
+        let mut b = m.clone();
+        b[i] = v;
+        assert_eq!(GzipHeader::parse(&b), Err(Error::BadMagic), "byte {i}");
+    }
+    // XLEN longer than the slice, and unterminated name and comment strings.
+    let mut b = vec![0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 3, 0xff, 0xff, 1, 2];
+    assert_eq!(GzipHeader::parse(&b), Err(Error::Truncated));
+    b = vec![0x1f, 0x8b, 8, 8, 0, 0, 0, 0, 0, 3, b'a', b'b'];
+    assert_eq!(GzipHeader::parse(&b), Err(Error::Truncated));
+    b[3] = 16;
+    assert_eq!(GzipHeader::parse(&b), Err(Error::Truncated));
+    // A header with no room left for the 8-byte trailer.
+    let mut b = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3];
+    b.extend_from_slice(&[0; 7]);
+    assert_eq!(GzipMember::parse(&b), Err(Error::Truncated));
+    assert_eq!(GzipTrailer::parse_end(&[0; 7]), Err(Error::Truncated));
+    // deflate_data refuses a slice that is not the one parsed.
+    let g = GzipMember::parse(&m).unwrap();
+    assert_eq!(g.deflate_data(&m[..20]), Err(Error::OutOfRange));
+}
+
+#[test]
+fn payload_crc32() {
+    // Vectors computed with Python's zlib.crc32, which is the algorithm of RFC 1952 section 8;
+    // "123456789" is the standard check value of CRC-32/ISO-HDLC.
+    assert_eq!(crc32(b""), 0);
+    assert_eq!(crc32(b"a"), 0xe8b7_be43);
+    assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+    assert_eq!(
+        crc32(b"The quick brown fox jumps over the lazy dog"),
+        0x414f_a339
+    );
+    assert_eq!(crc32(&[0u8; 32]), 0x190a_55ad);
+    // Incremental use agrees with the one-shot form at every split point.
+    let msg = b"The quick brown fox jumps over the lazy dog";
+    for cut in 0..=msg.len() {
+        let mut c = Crc32::new();
+        c.update(&msg[..cut]);
+        assert_eq!(c.finish(), crc32(&msg[..cut]));
+        c.update(&msg[cut..]);
+        assert_eq!(c.finish(), 0x414f_a339, "split at {cut}");
+    }
+    assert_eq!(Crc32::default(), Crc32::new());
+}
 
 #[test]
 #[ignore = "payload.arm-tail: not built (M3)"]
