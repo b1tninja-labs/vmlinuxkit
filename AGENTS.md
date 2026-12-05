@@ -8,24 +8,31 @@ policy, the owner decisions and the real inputs needed), `docs/sources.md` (ever
 files `docs/facts-boot.md`, `docs/facts-kallsyms.md`, `docs/facts-tools.md`. The stack layout and the layering rule are in
 `../diskkit/PLAN.md`. The project is not registered in `PORTFOLIO.md` or `projecthub`; the coordinator does that.
 
-As of 2026-12-05 (M0) nothing is built beyond the scaffold: research, `docs/sources.md`, `ROADMAP.md` and `#[ignore]`
-test stubs only. Do not write parser code for a row whose owner decision (ROADMAP D1 to D6) is open.
+As of 2026-12-05 the research (M0) and a first slice are done: `identify` for x86 bzImage, arm64 `Image`, ELF `vmlinux`,
+PE/EFI images and compressed wrappers, the x86 setup header and the payload location (16 `[ok]` rows, each checked by
+mutation). `cli/` is a workspace member that prints the report as JSON. Do not write parser code for a row whose owner
+decision (ROADMAP D1 to D6) is open.
 
 ## Commands
 
-Run these from this directory; all four must pass before a change is done.
+Run these from this directory; all four must pass before a change is done. The workspace has two members, this crate
+and `cli/`, so use `--workspace`; `RUSTDOCFLAGS="-D warnings"` for the doc build.
 
-    cargo fmt --check
-    cargo clippy --all-targets -- -D warnings
-    cargo test
-    cargo doc --no-deps
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo test --workspace
+    cargo doc --no-deps --workspace
+
+The real-kernel check is ignored by default: `VMLINUXKIT_REAL_BZIMAGE=<path> cargo test --test x86 x86_real -- --ignored`.
+Never add a real kernel, initrd, UKI or capture to the repository; `cargo package --list` must show text only.
 
 ## Invariants
 
 - **No layout, number, magic or section from memory.** Every field offset, magic and version boundary comes from a
   source recorded in `docs/sources.md`, and the row's Anchor cites it. `docs/facts-boot.md` was read through a
   summarising fetcher ("as extracted"): re-read the page or kernel file before a value becomes a constant. The open
-  conflicts are listed in `docs/sources.md` ("Not read yet"): LoongArch magic, ARM zImage magic, x86 `setup_sects`.
+  conflicts are listed in `docs/sources.md` ("Not read yet"): LoongArch magic and ARM zImage magic. The x86 `setup_sects`
+  question is settled (boot.rst is right; "Re-verification" in `docs/sources.md`).
 - **Original code only.** The Linux kernel and the public `vmlinux-to-elf` tool are GPL; reading the kernel source to
   understand a structure is allowed, copying or wrapping any of it is not. No source of vmlinux-to-elf was read for
   this project and none should be. file(1)'s magic text is not copied (licence unconfirmed).

@@ -1,19 +1,66 @@
 # vmlinuxkit
 
-Read-only, sans-I/O reader for Linux kernel images: vmlinux, x86 bzImage and its compressed payload, arm64 Image, zImage, uImage and FIT, EFI stub images and unified kernel images
+Read-only, sans-I/O reader for Linux kernel images. Give it bytes; it tells you what they are, the way `file(1)`
+does, and where the compressed payload is. It never decompresses, boots, emulates or executes anything, does no I/O,
+uses no `unsafe` and has no dependencies.
 
-Status: scaffold. Nothing here is implemented beyond `name()`.
+Status: **0.1, first slice** (not published; `publish = false`). Recognised today:
+
+| Input | Reported |
+|---|---|
+| x86 `bzImage`/`zImage` (with or without the EFI stub) | boot protocol version and flags, setup size, version string, preferred address, 32/64-bit, payload range and compression |
+| arm64 `Image` (with or without the EFI stub) | endianness, page size, load offset, image size |
+| `vmlinux` (ELF) | architecture, width, byte order, file type, entry point |
+| bare PE/EFI image | machine and PE header offset |
+| `Image.gz`-style compressed wrapper | the compression format |
+
+The roadmap (`ROADMAP.md`) lists what is not built: the kallsyms and `__ksymtab` recovery from stripped images, the
+embedded config, rebuilding an ELF with symbols, RISC-V, ARM `zImage`, `uImage`, FIT and unified kernel images.
 
 ## Use
 
-    cargo add vmlinuxkit    # after the first publish; the name is not yet reserved
-    cargo run
+```rust
+// Build a minimal arm64 header in memory: 64 bytes with the `ARM\x64` magic at offset 0x38.
+let mut image = [0u8; 64];
+image[0x10..0x18].copy_from_slice(&0x0020_0000u64.to_le_bytes()); // image_size
+image[0x38..0x3c].copy_from_slice(b"ARM\x64");
+
+let report = vmlinuxkit::identify(&image);
+assert_eq!(report.kind, vmlinuxkit::Kind::Arm64Image);
+assert_eq!(report.arch, Some(vmlinuxkit::Arch::Arm64));
+assert_eq!(report.bits, Some(64));
+assert_eq!(report.arm64.unwrap().image_size, 0x0020_0000);
+```
+
+For an x86 `bzImage` read from disk (the caller does the I/O; the crate only sees the bytes):
+
+```rust,no_run
+let data = std::fs::read("vmlinuz")?;
+let report = vmlinuxkit::identify(&data);
+if let Some(setup) = report.x86 {
+    println!("boot protocol {:#06x}", setup.protocol);
+    if let Some(v) = setup.version_string {
+        println!("{}", String::from_utf8_lossy(v));
+    }
+}
+if let Some(p) = report.payload {
+    // `p.offset..p.offset + p.length` is the compressed kernel; hand it to a decompressor of your choice.
+    println!("{:?} payload at {}..{}", p.format, p.offset, p.offset + p.length);
+}
+# Ok::<(), std::io::Error>(())
+```
+
+Every offset and length read from the image is checked against the slice first; a header that is cut short gives the
+kind with `Report::issue` set, never a panic. A command-line front end that prints the report as JSON is in `cli/`.
 
 ## Develop
 
-    cargo fmt --check
-    cargo clippy --all-targets -- -D warnings
-    cargo test
-    cargo doc --no-deps
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo doc --no-deps
+```
 
-Minimum supported Rust version: 1.85 (see `docs/msrv.md`). Contributing: `CONTRIBUTING.md`.
+Minimum supported Rust version: 1.85 (see `docs/msrv.md`). Contributing: `CONTRIBUTING.md`. Sources and what each
+format fact was read from: `docs/sources.md`. The roadmap, with the checks each heuristic must pass: `ROADMAP.md`.

@@ -1,12 +1,19 @@
-# vmlinuxkit roadmap: the obligation matrix and the open decisions
+# kimgkit roadmap: the obligation matrix and the open decisions
 
-Written 2026-12-05 (M0). `vmlinuxkit` is a Rust library crate: a read-only, sans-I/O reader for Linux kernel images.
+Written 2026-12-05 (M0). `kimgkit` is a Rust library crate: a read-only, sans-I/O reader for Linux kernel images.
 `PLAN.md` holds the scope, `docs/sources.md` the source spine, and `docs/facts-boot.md`, `docs/facts-kallsyms.md` and
 `docs/facts-tools.md` the layout facts the rows cite. Rows are `Status | Obligation | Anchor | Test`, the grammar
 `projecthub sync` reads for Rust projects; the row id leads the Obligation cell and the milestone closes it. Nothing is
 built: every row is `[open]` and every named test is an `#[ignore]` stub under `tests/` whose reason names the row id.
 Stubs are filled in when the row is built and never deleted. A row becomes `[ok]` only when its tests exist, pass, and
 were shown to fail once when the behaviour was broken (mutation run, then reverted).
+
+**Real kernel seen locally.** The owner's WSL2 kernel (`C:\Program Files\WSL\tools\kernel`, a 15.9 MB x86-64 bzImage,
+protocol 2.15, gzip payload, release 6.6.87.2) was read, never copied or committed, to check the first slice: the version
+string pointer, the payload range (the gzip stream ends exactly at `payload_offset + payload_length`, inflates to an ELF
+`vmlinux` whose banner agrees with the header string), `setup_sects`, the PE stub (`e_lfanew` 0x40, machine 0x8664) and the
+loader flags. The ignored test `x86_real` re-runs the checks on demand (`VMLINUXKIT_REAL_BZIMAGE=<path> cargo test --test
+x86 x86_real -- --ignored`). It is one kernel, so `x86.real` and `ident.real` stay `[open]`: R2 to R6 are still needed.
 
 Each Obligation carries one tag:
 
@@ -86,33 +93,33 @@ None were downloaded. Each is a file the owner supplies or approves downloading;
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [open] | `ident.kind`: [parse] Classify a byte slice as one of the known kernel container kinds from signatures only, probing in a fixed order (PE `MZ`, ELF, x86 `HdrS`, arm64/RISC-V magic at 0x38, zImage word at 0x24, uImage, FDT, compressed wrapper) and returning Unknown otherwise (M1) | facts-boot §6, §1a, §2, §3, §4, §7, §8a | `ident::ident_kind` |
-| [open] | `ident.report`: [parse] A file(1)-style `Report`: format, architecture, endianness, bit width, boot protocol version and flags, payload compression, entry and load address, version string and build banner, each field `Option` with the reason when absent (M1) | facts-tools §6 (field list), facts-boot | `ident::ident_report` |
-| [open] | `ident.x86`: [parse] x86 setup header detected by `0xAA55` at 0x1FE and `HdrS` at 0x202, never by offset 0; pre-2.00 images without the signature reported as old zImage/bzImage (M1) | facts-boot §1a, §1e | `ident::ident_x86` |
-| [open] | `ident.pe-front`: [parse] `MZ` with a valid e_lfanew and `PE\0\0` is a PE front door; the kernel kind is then decided by the per-architecture magics, and a PE with a `.linux` section is a UKI (M1) | facts-boot §6, §9; UEFI 2.11 §2.1.1 | `ident::ident_pe_front` |
-| [open] | `ident.arm64`: [parse] arm64 Image by `ARM\x64` at 0x38; endianness and page size from the flags; image_size 0 means a pre-3.17 image (M1) | facts-boot §2 | `ident::ident_arm64` |
+| [ok] | `ident.kind`: [parse] Classify a byte slice from signatures only, probing in a fixed order: the x86 setup signature (so a bzImage that starts with an EFI stub's `MZ` is still an x86 kernel), the arm64 magic, an ELF header, a bare PE image, then a compressed wrapper; Unknown otherwise. The remaining probes are their own rows (`ident.riscv`, `ident.arm-zimage`, `ident.uimage`, `ident.fdt-fit`) (M1) | facts-boot §6, §1a, §2, §3, §4, §7, §8a | `ident::ident_kind` |
+| [ok] | `ident.report`: [parse] A file(1)-style `Report`: kind, architecture, bit width, byte order, x86 boot protocol version and flags, payload range and compression, ELF entry point, x86 kernel version string, and the first error met while reading a header whose signature matched. The build banner is `meta.banner-find`; load addresses are in the nested headers (`pref_address`, `text_offset`) (M1) | facts-tools §6 (field list), facts-boot | `ident::ident_report` |
+| [ok] | `ident.x86`: [parse] x86 setup header detected by `0xAA55` at 0x1FE and `HdrS` at 0x202, never by offset 0; pre-2.00 images without the signature reported as old zImage/bzImage (M1) | facts-boot §1a, §1e | `ident::ident_x86` |
+| [ok] | `ident.pe-front`: [parse] `MZ`, `e_lfanew` at 0x3C, `PE` and two NULs there, and the COFF machine, giving architecture and width (x86, x86-64, ARM, arm64, RISC-V 64, LoongArch 64 as listed in the PE format text); a PE that is also an x86 or arm64 kernel is reported as that kernel with the stub. Sections and a `.linux` UKI are `uki.detect` (M1) | facts-boot §6, §9; UEFI 2.11 §2.1.1 | `ident::ident_pe_front` |
+| [ok] | `ident.arm64`: [parse] arm64 Image by `ARM\x64` at 0x38; endianness and page size from the flags; image_size 0 means a pre-3.17 image (M1) | facts-boot §2 | `ident::ident_arm64` |
 | [open] | `ident.riscv`: [parse] RISC-V Image by magic2 at 0x38 (old `RISCV` magic accepted as deprecated); endianness from flags; header version (M1) | facts-boot §4 | `ident::ident_riscv` |
 | [open] | `ident.arm-zimage`: [parse] ARM zImage by the word at 0x24; endianness from the word at 0x30; start and end words give the size; era class as file(1) reports it. Blocked on confirming the magic in the kernel tree (M1) | facts-boot §3; facts-tools §6 | `ident::ident_arm_zimage` |
 | [open] | `ident.uimage`: [parse] Legacy uImage by magic 0x27051956 (big-endian); os, arch, type and compression names from the code tables; name, load and entry (M1) | facts-boot §7 | `ident::ident_uimage` |
 | [open] | `ident.fdt-fit`: [parse] FDT by magic 0xd00dfeed; a FIT is an FDT whose root has `images` and `configurations` nodes (M1) | facts-boot §8a, §8b | `ident::ident_fdt_fit` |
-| [open] | `ident.elf`: [parse] ELF vmlinux: e_machine, class, byte order, ET_EXEC or ET_DYN, entry point, from the ELF header only; the full read is `elfreader`'s (M1) | gABI 4.eheader; psABIs | `ident::ident_elf` |
-| [open] | `ident.wrapper`: [parse] A compressed wrapper (`Image.gz`, `vmlinuz`, `zImage` payload) identified by the leading compression signature and reported as `compressed(<format>)` without decompressing (M1) | facts-boot §10 | `ident::ident_wrapper` |
+| [ok] | `ident.elf`: [parse] ELF vmlinux: e_machine, class, byte order, ET_EXEC or ET_DYN, entry point, from the ELF header only; the full read is `elfreader`'s (M1) | gABI 4.eheader; psABIs | `ident::ident_elf` |
+| [ok] | `ident.wrapper`: [parse] A compressed wrapper (`Image.gz`, `vmlinuz`, `zImage` payload) identified by the leading compression signature and reported as `compressed(<format>)` without decompressing (M1) | facts-boot §10 | `ident::ident_wrapper` |
 | [open] | `ident.zboot`: [blocked] EFI zboot images (arm64, RISC-V, LoongArch) reported with target architecture and compression. Blocked: the header layout is not in `docs/sources.md` (M1) | facts-tools §6; sources.md (zboot not read) | `ident::ident_zboot` |
 | [open] | `ident.other-arch`: [blocked] Kernels of MIPS, PowerPC, s390, SH, SPARC, ARC: reported through ELF or kallsyms only until a header source is read (owner decision D5) (M1) | facts-tools §2, §6 | `ident::ident_other_arch` |
-| [open] | `ident.hostile`: [parse] Every probe on truncated, empty and one-byte-short inputs returns Unknown or a typed error; no panic and no allocation sized by a field (M1) | AGENTS.md invariants | `ident::ident_hostile` |
+| [ok] | `ident.hostile`: [parse] Every probe on truncated, empty and one-byte-short inputs returns Unknown or a typed error; no panic and no allocation sized by a field (M1) | AGENTS.md invariants | `ident::ident_hostile` |
 | [open] | `ident.real`: [real input] Every real input R1 to R6 is identified as its true kind and arch; the Report matches `file(1)` field for field on the x86 and arm64 samples (real input) (M1) | facts-tools §6; inputs R1 to R6 | `ident::ident_real` |
-| [open] | `x86.hdr.fields`: [parse] Typed reader for every setup-header field 0x1F1 to 0x268 with the protocol version that introduced it; fields newer than the image's version read as absent, not as garbage (M2) | facts-boot §1a, §1d | `x86::x86_hdr_fields` |
-| [open] | `x86.hdr.setup-sects`: [parse] `setup_sects` 0 means 4; protected-mode code starts at (n+1)*512. The header.S comment that the field stores 'minus one' contradicts boot.rst and is settled on a real bzImage (R1) (M2) | facts-boot §1a, §1e | `x86::x86_hdr_setup_sects` |
-| [open] | `x86.hdr.version-string`: [parse] kernel_version string at file offset 0x200 plus the u16 at 0x20E, NUL-terminated and bounds-checked against setup size and file length (M2) | facts-boot §1a, §1i | `x86::x86_hdr_version_string` |
-| [open] | `x86.hdr.loadflags`: [parse] loadflags and xloadflags decoded into named bools; unknown bits kept raw (M2) | facts-boot §1b, §1c | `x86::x86_hdr_loadflags` |
+| [ok] | `x86.hdr.fields`: [parse] Typed reader for the header fields a kernel fills (0x1F1 to 0x268, every one except the fields the boot loader sets), each gated on the protocol version that introduced it; fields newer than the image's version read as absent (M2) | facts-boot §1a, §1d | `x86::x86_hdr_fields` |
+| [ok] | `x86.hdr.setup-sects`: [parse] `setup_sects` 0 means 4 and the protected-mode code starts at (n+1)*512. The `header.S` comment that the field stores 'minus one' is wrong against boot.rst; settled on 2026-12-05 on a real bzImage, whose compressed payload starts exactly at (n+1)*512 plus payload_offset (M2) | facts-boot §1a, §1e | `x86::x86_hdr_setup_sects` |
+| [ok] | `x86.hdr.version-string`: [parse] kernel_version string at file offset 0x200 plus the u16 at 0x20E, NUL-terminated and bounds-checked against setup size and file length (M2) | facts-boot §1a, §1i | `x86::x86_hdr_version_string` |
+| [ok] | `x86.hdr.loadflags`: [parse] loadflags and xloadflags decoded into named bools; unknown bits kept raw (M2) | facts-boot §1b, §1c | `x86::x86_hdr_loadflags` |
 | [open] | `x86.hdr.loader`: [parse] type_of_loader and ext_loader_type decoded to the loader table; unknown ids reported as numbers (M2) | facts-boot §1h | `x86::x86_hdr_loader` |
-| [open] | `x86.hdr.sizes`: [parse] syssize (16-byte paragraphs, 4 bytes only from 2.04), init_size, pref_address, kernel_alignment, min_alignment and cmdline_size surfaced with version gating (M2) | facts-boot §1a | `x86::x86_hdr_sizes` |
+| [ok] | `x86.hdr.sizes`: [parse] syssize (16-byte paragraphs, 4 bytes only from 2.04), init_size, pref_address, kernel_alignment, min_alignment and cmdline_size surfaced with version gating (M2) | facts-boot §1a | `x86::x86_hdr_sizes` |
 | [open] | `x86.pe`: [parse] A bzImage with `MZ`: PE header at e_lfanew, section table (`.setup`, `.text`, `.data`, optional `.compat` and `.sbat`); entry and handover offsets reported. Needs the pekit seam (owner decision D1) (M2) | facts-boot §1e; UEFI 2.11 §2.1.1; pekit | `x86::x86_pe` |
 | [open] | `x86.kernel-info`: [parse] `kernel_info` at kernel_info_offset from the protected-mode start: `LToP` magic, size, size_total, setup_type_max (M2) | facts-boot §1f | `x86::x86_kernel_info` |
-| [open] | `x86.hostile`: [parse] Offsets and sizes in the header (kernel_version pointer, payload range, kernel_info_offset) are checked against the file and a cap before use (M2) | AGENTS.md invariants | `x86::x86_hostile` |
+| [ok] | `x86.hostile`: [parse] Offsets and sizes in the header (kernel_version pointer, payload range, kernel_info_offset) are checked against the file and a cap before use (M2) | AGENTS.md invariants | `x86::x86_hostile` |
 | [open] | `x86.real`: [real input] On real bzImages (R1, R2) every parsed field equals what the distribution's tooling reports; the protocol version and version string agree with the matching vmlinux banner (M2) | inputs R1, R2 | `x86::x86_real` |
-| [open] | `payload.locate`: [parse] x86 compressed payload range from payload_offset and payload_length (2.08+), validated inside the image; the end of the protected-mode image from syssize (M3) | facts-boot §1a, §10 | `payload::payload_locate` |
-| [open] | `payload.sniff`: [parse] Compression format from the leading bytes at a known offset: gzip, bzip2, lzma, xz, lzo, lz4 (legacy frame), zstd; two-byte match reported with the longer signature check when the format has one (M3) | facts-boot §10; facts-kallsyms §5 | `payload::payload_sniff` |
+| [ok] | `payload.locate`: [parse] x86 compressed payload range from payload_offset and payload_length (2.08+), validated inside the image; the end of the protected-mode image from syssize (M3) | facts-boot §1a, §10 | `payload::payload_locate` |
+| [ok] | `payload.sniff`: [parse] Compression format from the leading bytes at a known offset: gzip, bzip2, lzma, xz, lzo, lz4 (legacy frame), zstd; two-byte match reported with the longer signature check when the format has one (M3) | facts-boot §10; facts-kallsyms §5 | `payload::payload_sniff` |
 | [open] | `payload.sniff-scan`: [heuristic] When no header gives the payload (old or unusual images), scan for the longer signatures and report every candidate offset with the format. The scan is a search: it is validated by decompressing at the offset and finding an ELF header, supplied through the caller's decompressor (real input R1, R2, R3) (M3) | facts-kallsyms §5; facts-tools §1 | `payload::payload_sniff_scan` |
 | [open] | `payload.gzip-header`: [parse] gzip member header and trailer fields (flags, optional parts, ISIZE, CRC-32) parsed without inflating, for `Image.gz` and the IKCONFIG block (M3) | RFC1952 §2.3.1, §8 | `payload::payload_gzip_header` |
 | [open] | `payload.crc32`: [parse] CRC-32 (reflected, 0xedb88320) incremental, used for gzip trailers and uImage checks; known vectors checked (M3) | RFC1952 §8 | `payload::payload_crc32` |

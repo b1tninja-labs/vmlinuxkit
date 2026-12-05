@@ -1,0 +1,199 @@
+use crate::Error;
+use crate::arm64::Arm64Header;
+use crate::bytes::Endian;
+use crate::elf::ElfHeader;
+use crate::payload::{Compression, Payload, sniff_wrapper};
+use crate::pe::PeHeader;
+use crate::x86::X86Setup;
+
+/// What kind of kernel image a byte slice is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Kind {
+    /// An x86 `bzImage` or `zImage` (real-mode setup header), with or without an EFI stub.
+    X86Boot,
+    /// An arm64 `Image`, with or without an EFI stub.
+    Arm64Image,
+    /// An ELF file, normally the uncompressed `vmlinux`.
+    Elf,
+    /// A PE/COFF image that is not one of the kernel kinds above (an EFI application, a unified kernel image).
+    Pe,
+    /// A file that starts with a compression stream (`Image.gz`).
+    Compressed(Compression),
+    /// Nothing known matched.
+    Unknown,
+}
+
+/// An instruction set architecture, as far as the image says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Arch {
+    /// x86, 32 or 64-bit (see `Report::bits`).
+    X86,
+    /// 32-bit ARM.
+    Arm,
+    /// 64-bit ARM.
+    Arm64,
+    /// RISC-V.
+    RiscV,
+    /// `LoongArch`.
+    LoongArch,
+    /// A machine value this crate does not name; the number is the ELF `e_machine` or the PE machine.
+    Other(u16),
+}
+
+/// The answer `file(1)` would give for a kernel image, as data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Report<'a> {
+    /// What the image is.
+    pub kind: Kind,
+    /// Architecture, when the image says.
+    pub arch: Option<Arch>,
+    /// 32 or 64, when the image says.
+    pub bits: Option<u8>,
+    /// Byte order, when the image says.
+    pub endian: Option<Endian>,
+    /// The x86 setup header.
+    pub x86: Option<X86Setup<'a>>,
+    /// The arm64 header.
+    pub arm64: Option<Arm64Header>,
+    /// The ELF header.
+    pub elf: Option<ElfHeader>,
+    /// The PE header, when the image carries an EFI stub or is a PE image.
+    pub efi_stub: Option<PeHeader>,
+    /// The located compressed payload (x86).
+    pub payload: Option<Payload>,
+    /// The first error met while reading a header whose signature matched, if any. The report holds
+    /// everything read before it.
+    pub issue: Option<Error>,
+}
+
+impl Report<'_> {
+    const fn empty(kind: Kind) -> Self {
+        Self {
+            kind,
+            arch: None,
+            bits: None,
+            endian: None,
+            x86: None,
+            arm64: None,
+            elf: None,
+            efi_stub: None,
+            payload: None,
+            issue: None,
+        }
+    }
+}
+
+fn arch_of_elf(machine: u16) -> Arch {
+    match machine {
+        3 | 62 => Arch::X86,
+        40 => Arch::Arm,
+        183 => Arch::Arm64,
+        243 => Arch::RiscV,
+        other => Arch::Other(other),
+    }
+}
+
+/// Returns the architecture and bit width a PE machine value names.
+fn arch_of_pe(machine: u16) -> (Arch, Option<u8>) {
+    match machine {
+        0x14c => (Arch::X86, Some(32)),
+        0x8664 => (Arch::X86, Some(64)),
+        0x1c0 | 0x1c4 => (Arch::Arm, Some(32)),
+        0xaa64 => (Arch::Arm64, Some(64)),
+        0x5064 => (Arch::RiscV, Some(64)),
+        0x6264 => (Arch::LoongArch, Some(64)),
+        other => (Arch::Other(other), None),
+    }
+}
+
+/// Identifies a kernel image from its bytes.
+///
+/// The probes run in a fixed order: the x86 setup signature (so a `bzImage` whose first bytes are an
+/// EFI stub's `MZ` is still an x86 kernel), the arm64 magic, an ELF header, a bare PE image, then a
+/// compressed wrapper. Anything else is [`Kind::Unknown`]. A signature that matches but whose header
+/// is cut short still gives that kind, with the reason in [`Report::issue`].
+#[must_use]
+pub fn identify(d: &[u8]) -> Report<'_> {
+    let pe = PeHeader::parse(d).ok();
+    if X86Setup::is_present(d) {
+        return x86_report(d, pe);
+    }
+    if let Ok(h) = Arm64Header::parse(d) {
+        return arm64_report(h, pe);
+    }
+    if d.starts_with(b"\x7fELF") {
+        return elf_report(d);
+    }
+    if let Some(p) = pe {
+        let mut r = Report::empty(Kind::Pe);
+        apply_pe(&mut r, p);
+        return r;
+    }
+    match sniff_wrapper(d) {
+        Some(c) => Report::empty(Kind::Compressed(c)),
+        None => Report::empty(Kind::Unknown),
+    }
+}
+
+fn apply_pe(r: &mut Report<'_>, p: PeHeader) {
+    let (arch, bits) = arch_of_pe(p.machine);
+    r.efi_stub = Some(p);
+    r.arch = Some(arch);
+    r.bits = bits;
+    r.endian = Some(Endian::Little);
+}
+
+fn x86_report(d: &[u8], pe: Option<PeHeader>) -> Report<'_> {
+    let mut r = Report::empty(Kind::X86Boot);
+    r.arch = Some(Arch::X86);
+    r.endian = Some(Endian::Little);
+    if let Some(p) = pe {
+        apply_pe(&mut r, p);
+    }
+    match X86Setup::parse(d) {
+        Ok(s) => {
+            if let Some(x) = s.xloadflags {
+                r.bits = Some(if x.kernel_64 { 64 } else { 32 });
+            }
+            match s.payload(d) {
+                Ok(p) => r.payload = p,
+                Err(e) => r.issue = Some(e),
+            }
+            r.x86 = Some(s);
+        }
+        Err(e) => r.issue = Some(e),
+    }
+    r
+}
+
+fn arm64_report(h: Arm64Header, pe: Option<PeHeader>) -> Report<'static> {
+    let mut r = Report::empty(Kind::Arm64Image);
+    if let Some(p) = pe {
+        apply_pe(&mut r, p);
+    }
+    r.arch = Some(Arch::Arm64);
+    r.bits = Some(64);
+    r.endian = Some(if h.big_endian {
+        Endian::Big
+    } else {
+        Endian::Little
+    });
+    r.arm64 = Some(h);
+    r
+}
+
+fn elf_report(d: &[u8]) -> Report<'_> {
+    let mut r = Report::empty(Kind::Elf);
+    match ElfHeader::parse(d) {
+        Ok(h) => {
+            r.arch = Some(arch_of_elf(h.machine));
+            r.bits = Some(h.bits);
+            r.endian = Some(h.endian);
+            r.elf = Some(h);
+        }
+        Err(e) => r.issue = Some(e),
+    }
+    r
+}

@@ -1,0 +1,25 @@
+[package]
+name = "vmlinuxkit-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Command-line front end for vmlinuxkit: prints what a Linux kernel image is, as JSON"
+license = "Apache-2.0"
+readme = "README.md"
+publish = false
+
+[[bin]]
+name = "vmlinuxkit"
+path = "src/main.rs"
+doc = false
+
+[dependencies]
+vmlinuxkit = { path = ".." }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }

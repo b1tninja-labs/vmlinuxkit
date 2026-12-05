@@ -1,4 +1,4 @@
-//! Stubs for the arm64, RISC-V, ARM zImage, uImage, FDT and FIT rows of `ROADMAP.md` (M7); each is filled in when its row is built, never deleted.
+//! Stubs for the `arm64` rows of `ROADMAP.md`; each is filled in when its row is built, never deleted.
 
 #[test]
 #[ignore = "arm64.header: not built (M7)"]

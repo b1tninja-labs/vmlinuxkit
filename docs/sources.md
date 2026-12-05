@@ -85,6 +85,32 @@ every corpus found nothing. Nothing here quotes a specification. Layout facts li
 | vmlinux-to-elf (GPL-3.0) | the target capability of M4 to M6 | **web-read** README and file tree only; no source read. Stages, supported architectures (2.6.10 to 6.4 claimed), formats, options: `facts-tools` §1 to §5 |
 | file(1) magic for Linux kernels (`Magdir/linux`) | the field list of `ident.report` | **web-read**. Which fields are reported is recorded; no magic text is kept. Licence of the magic files not confirmed (COPYING is BSD-style): do not copy text |
 
+## Re-verification for the first slice (2026-12-05)
+
+The facts behind the rows built in the first slice were re-read from primary text, not from the summarised pages:
+
+- **x86 setup header, `setup_sects`, `kernel_version`, `loadflags`, `xloadflags`, `payload_offset`/`payload_length`**: the
+  raw `Documentation/arch/x86/boot.rst` at tag v6.12 (the field table 0x1F1 to 0x268 with the protocol version of each
+  field, the `setup_sects` 0-means-4 rule, the `kernel_version` pointer rule and its 15-sector example, the flag bit
+  lists, and the payload magic list). All of `facts-boot` §1 that the code uses matches.
+- **arm64 header**: the raw `Documentation/arch/arm64/booting.rst` at v6.12 (the 64-byte header, the little-endian rule,
+  the flags bits 0 to 3, the image_size 0 / 0x80000 rule). Matches `facts-boot` §2.
+- **Compression signatures**: `lib/decompress.c` v6.12 (the two-byte table, including LZO `89 4C`) and
+  `scripts/extract-vmlinux` v6.12 (the longer signatures). Match `facts-boot` §10 and `facts-kallsyms` §5.
+- **PE front door and machine values**: `D:\reference\msdocs\extracted\pe-format.json` (`e_lfanew` at 0x3C, the `PE`
+  signature, and the IMAGE_FILE_MACHINE values 0x14c, 0x8664, 0x1c0, 0x1c4, 0xaa64, 0x5064, 0x6264).
+- **ELF header**: `D:\reference\elf` doc `gabi`, sections `4.eheader` and `4.eheader.elf-identification` (e_ident,
+  EI_CLASS 4, EI_DATA 5, e_type, e_machine, e_entry, ET_EXEC/ET_DYN) and the `EM_*` values 3, 40, 62, 183, 243 from the
+  gABI machine table, the x86-64 psABI, `aaelf64` §5.2 and the RISC-V psABI.
+- **A real kernel**: the owner's local WSL2 kernel (an x86-64 bzImage, protocol 2.15, release 6.6.87.2, gzip payload) was
+  parsed with a short script and with the crate: `setup_sects` 31 puts the payload at `0x4000 + payload_offset`, where
+  the gzip magic is; the gzip stream ends exactly at `payload_offset + payload_length` and inflates to an ELF whose
+  banner agrees with the header's version string; `e_lfanew` 0x40, machine 0x8664. This settles the `header.S` comment
+  about `setup_sects` ("minus one"): boot.rst is right. Nothing from the file is kept in the repository.
+
+Not verified from primary text: the ARM zImage magic, the LoongArch header, FDT/FIT/uImage details (the rows are not built),
+and the x86 `type_of_loader` table (the crate surfaces only the raw byte).
+
 ## What the catalog already gives, and what it does not
 
 Covered locally: ELF, PE/COFF, UEFI image rules, gzip/zlib/deflate, zstd, CRC-32, SHA-1/SHA-256. Not covered anywhere

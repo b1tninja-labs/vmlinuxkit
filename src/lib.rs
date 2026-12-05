@@ -1,4 +1,23 @@
-//! Read-only, sans-I/O reader for Linux kernel images: vmlinux, x86 bzImage and its compressed payload, arm64 Image, zImage, uImage and FIT, EFI stub images and unified kernel images
+#![doc = include_str!("../README.md")]
+#![no_std]
+
+mod arm64;
+mod bytes;
+mod elf;
+mod error;
+mod ident;
+mod payload;
+mod pe;
+mod x86;
+
+pub use arm64::{Arm64Header, PageSize};
+pub use bytes::Endian;
+pub use elf::{ElfHeader, ElfType};
+pub use error::Error;
+pub use ident::{Arch, Kind, Report, identify};
+pub use payload::{Compression, Payload, PayloadFormat, sniff_payload, sniff_wrapper};
+pub use pe::PeHeader;
+pub use x86::{LoadFlags, X86Setup, XLoadFlags};
 
 /// The name of this crate, as Cargo knows it.
 #[must_use]
