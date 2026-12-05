@@ -7,7 +7,6 @@ description = "Read-only, sans-I/O reader for Linux kernel images: vmlinux, x86 
 license = "Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/b1tninja-labs/vmlinuxkit"
-publish = false # publishing is the owner's decision
 keywords = ["linux", "kernel", "bzimage", "vmlinux", "parser"]
 categories = ["parser-implementations", "no-std"]
 # An allow-list, so nothing new ships by accident. Not shipped: agent instructions and the unverified fact files.
