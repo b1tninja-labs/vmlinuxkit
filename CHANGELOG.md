@@ -6,4 +6,5 @@
 - First slice: `identify` for x86 bzImage (setup header, protocol-gated fields, version string, payload location and
   format), arm64 `Image`, ELF `vmlinux`, bare PE/EFI images and compressed wrappers; the `vmlinuxkit` command in `cli/`
   that prints the report as JSON or text (`--json`, `--text`, hand-rolled arguments, exit codes 0/1/2, 256 MiB cap).
-- Nothing is published and no repository exists; `publish = false`.
+- crates.io preparation: `repository`, keywords, categories, an `include` allow-list, `release.yml`, `docs/publishing.md`.
+- Nothing is published; `publish = false`.
