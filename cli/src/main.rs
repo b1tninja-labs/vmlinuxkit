@@ -2,6 +2,7 @@
 //! decompresses, boots or executes anything.
 
 mod args;
+mod extra;
 mod json;
 mod text;
 
@@ -58,8 +59,8 @@ fn main() -> ExitCode {
                 let report = vmlinuxkit::identify(&data);
                 unknown |= report.kind == vmlinuxkit::Kind::Unknown;
                 let line = match format {
-                    Format::Json => format!("{}\n", json::render(path, &report)),
-                    Format::Text => text::render(path, &report),
+                    Format::Json => format!("{}\n", json::render_full(path, &report, &data)),
+                    Format::Text => text::render_full(path, &report, &data),
                 };
                 if out.write_all(line.as_bytes()).is_err() {
                     return ExitCode::from(2);

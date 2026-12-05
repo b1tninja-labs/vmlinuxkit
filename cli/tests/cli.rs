@@ -1,4 +1,5 @@
 //! Runs the built `vmlinuxkit` binary. Rows not built yet are `#[ignore]` stubs and are never deleted.
+#![allow(clippy::doc_markdown, clippy::cast_possible_truncation)]
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -134,3 +135,153 @@ fn cli_recovery_report() {}
 #[test]
 #[ignore = "cli.heuristic-flag: not built (M4); every recovered table will carry method and evidence fields"]
 fn cli_heuristic_flag() {}
+
+/// A 64-bit little-endian ELF with one PT_LOAD, one PT_NOTE holding a GNU build id and a `Linux` salt note,
+/// and a kernel banner in the file body.
+fn vmlinux_elf() -> Vec<u8> {
+    let banner = b"Linux version 6.1.0-t (b@h) (gcc 12, ld 2.40) #5 SMP PREEMPT_DYNAMIC Mon Jan  1 00:00:00 UTC 2024\n\0";
+    let mut notes = Vec::new();
+    for (name, kind, desc) in [
+        (&b"GNU\0"[..], 3u32, &[0xab_u8; 4][..]),
+        (&b"Linux\0"[..], 0x100, &b"salty\0"[..]),
+    ] {
+        for w in [name.len() as u32, desc.len() as u32, kind] {
+            notes.extend_from_slice(&w.to_le_bytes());
+        }
+        notes.extend_from_slice(name);
+        while notes.len() % 4 != 0 {
+            notes.push(0);
+        }
+        notes.extend_from_slice(desc);
+        while notes.len() % 4 != 0 {
+            notes.push(0);
+        }
+    }
+    let notes_at = 64 + 2 * 56;
+    let banner_at = notes_at + notes.len();
+    let mut b = vec![0u8; banner_at + banner.len()];
+    b[..4].copy_from_slice(b"\x7fELF");
+    b[4] = 2;
+    b[5] = 1;
+    b[16] = 2;
+    b[18] = 62;
+    b[24..32].copy_from_slice(&0xffff_ffff_8100_0000u64.to_le_bytes());
+    b[32..40].copy_from_slice(&64u64.to_le_bytes());
+    b[54..56].copy_from_slice(&56u16.to_le_bytes());
+    b[56..58].copy_from_slice(&2u16.to_le_bytes());
+    // PT_LOAD, R+X, covering the banner.
+    let p = 64;
+    b[p..p + 4].copy_from_slice(&1u32.to_le_bytes());
+    b[p + 4..p + 8].copy_from_slice(&5u32.to_le_bytes());
+    b[p + 16..p + 24].copy_from_slice(&0xffff_ffff_8100_0000u64.to_le_bytes());
+    b[p + 24..p + 32].copy_from_slice(&0x100_0000u64.to_le_bytes());
+    b[p + 32..p + 40].copy_from_slice(&(banner_at as u64).to_le_bytes());
+    b[p + 40..p + 48].copy_from_slice(&(banner_at as u64).to_le_bytes());
+    // PT_NOTE.
+    let p = 64 + 56;
+    b[p..p + 4].copy_from_slice(&4u32.to_le_bytes());
+    b[p + 8..p + 16].copy_from_slice(&(notes_at as u64).to_le_bytes());
+    b[p + 32..p + 40].copy_from_slice(&(notes.len() as u64).to_le_bytes());
+    b[p + 48..p + 56].copy_from_slice(&4u64.to_le_bytes());
+    b[notes_at..banner_at].copy_from_slice(&notes);
+    b[banner_at..].copy_from_slice(banner);
+    b
+}
+
+#[test]
+fn cli_vmlinux_json() {
+    let f = scratch("vm.elf", &vmlinux_elf());
+    let o = run(&[f.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(0));
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert_eq!(out.lines().count(), 1);
+    for want in [
+        r#""vmlinux":{"link_base":{"vaddr":"0xffffffff81000000","paddr":"0x1000000"}"#,
+        r#""flags":5}]"#,
+        r#"{"name":"GNU","type":3,"known":"gnu-build-id","desc_len":4,"desc":"abababab","build_id":"abababab"}"#,
+        r#"{"name":"Linux","type":256,"known":"linux-build-salt","desc_len":6,"desc":"73616c747900","salt":"salty"}"#,
+        r#""banner":{"method":"heuristic","offset":"#,
+        r#""release":"6.1.0-t","user":"b","host":"h","compiler":"gcc 12","linker":"ld 2.40","build_number":5,"smp":true,"preempt":"dynamic","complete":true,"timestamp":"Mon Jan  1 00:00:00 UTC 2024"}"#,
+        r#""issue":null}"#,
+    ] {
+        assert!(out.contains(want), "missing {want} in {out}");
+    }
+}
+
+#[test]
+fn cli_vmlinux_text() {
+    let f = scratch("vm2.elf", &vmlinux_elf());
+    let o = run(&["--text", f.to_str().unwrap()]);
+    let out = String::from_utf8(o.stdout).unwrap();
+    for want in [
+        "link base: virtual 0xffffffff81000000, physical 0x1000000",
+        "load segments: 1",
+        "note: GNU type 0x3: build id abababab",
+        "note: Linux type 0x100: build salt \"salty\"",
+        "release: 6.1.0-t",
+        "build number: 5",
+        "build flags: SMP PREEMPT_DYNAMIC",
+    ] {
+        assert!(out.contains(want), "missing {want} in {out}");
+    }
+}
+
+#[test]
+fn cli_new_blocks_only_when_present() {
+    // The first-slice output of an arm64 image has none of the optional blocks.
+    let f = scratch("c.img", &arm64());
+    let out = String::from_utf8(run(&[f.to_str().unwrap()]).stdout).unwrap();
+    for absent in [
+        "\"riscv\"",
+        "\"fdt\"",
+        "\"uimage\"",
+        "\"vmlinux\"",
+        "\"banner\"",
+    ] {
+        assert!(!out.contains(absent), "{absent} in {out}");
+    }
+    // RISC-V: version word 0x0002_0000 is 2.0 under the header's major/minor split.
+    let mut r = vec![0u8; 64];
+    r[0x20..0x24].copy_from_slice(&0x0000_0002u32.to_le_bytes());
+    r[0x38..0x3c].copy_from_slice(&0x0543_5352u32.to_le_bytes());
+    r[0x10..0x18].copy_from_slice(&0x2000u64.to_le_bytes());
+    let f = scratch("r.img", &r);
+    let out = String::from_utf8(run(&[f.to_str().unwrap()]).stdout).unwrap();
+    assert!(out.contains(r#""riscv":{"version":"0.2","#), "{out}");
+    assert!(out.contains(r#""image_size":8192"#), "{out}");
+    let out = String::from_utf8(run(&["--text", f.to_str().unwrap()]).stdout).unwrap();
+    assert!(out.contains("RISC-V header: version 0.2"), "{out}");
+}
+
+#[test]
+fn cli_x86_blocks() {
+    // A minimal protocol 2.15 setup header with the loader byte 0x70 (GRUB, version 0), the 64-bit handover
+    // flag and a handover offset. Offsets are from the boot protocol field table.
+    let mut b = vec![0u8; 0x2000];
+    b[0x1f1] = 4;
+    b[0x1fe..0x200].copy_from_slice(&0xaa55u16.to_le_bytes());
+    b[0x202..0x206].copy_from_slice(b"HdrS");
+    b[0x206..0x208].copy_from_slice(&0x020fu16.to_le_bytes());
+    b[0x210] = 0x70;
+    b[0x236..0x238].copy_from_slice(&0x0009u16.to_le_bytes()); // kernel_64 and efi_handover_64
+    b[0x264..0x268].copy_from_slice(&0x1000u32.to_le_bytes());
+    let f = scratch("x.img", &b);
+    let out = String::from_utf8(run(&[f.to_str().unwrap()]).stdout).unwrap();
+    assert!(
+        out.contains(
+            r#""loader":{"type_of_loader":112,"undefined":false,"id":7,"name":"GRUB","version":0}"#
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains(r#""efi_handover":{"entry_32":null,"entry_64":"0x1200"}"#),
+        "{out}"
+    );
+    assert!(out.contains(r#""kernel_info":null"#), "{out}");
+    let out = String::from_utf8(run(&["--text", f.to_str().unwrap()]).stdout).unwrap();
+    assert!(
+        out.contains("boot loader: GRUB (id 0x7, version 0x0)"),
+        "{out}"
+    );
+    assert!(out.contains("EFI handover 64-bit entry: +0x1200"), "{out}");
+}
