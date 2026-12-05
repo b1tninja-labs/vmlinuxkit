@@ -6,8 +6,10 @@ use crate::fdt::{Fdt, FdtHeader};
 use crate::fit::Fit;
 use crate::payload::{Compression, Payload, sniff_wrapper};
 use crate::pe::PeHeader;
+use crate::pe_image::PeImage;
 use crate::riscv::RiscvHeader;
 use crate::uimage::UImageHeader;
+use crate::uki::Uki;
 use crate::x86::X86Setup;
 
 /// What kind of kernel image a byte slice is.
@@ -32,6 +34,8 @@ pub enum Kind {
     Compressed(Compression),
     /// A legacy U-Boot `uImage` (magic 0x27051956).
     UImage,
+    /// A unified kernel image: a PE image with a `.linux` section.
+    Uki,
     /// Nothing known matched.
     Unknown,
 }
@@ -160,6 +164,12 @@ pub fn identify(d: &[u8]) -> Report<'_> {
     if let Some(p) = pe {
         let mut r = Report::empty(Kind::Pe);
         apply_pe(&mut r, p);
+        if PeImage::parse(d).is_ok_and(|i| i.section(b".linux").is_some()) {
+            r.kind = Kind::Uki;
+            if let Err(e) = Uki::parse(d) {
+                r.issue = Some(e);
+            }
+        }
         return r;
     }
     match sniff_wrapper(d) {

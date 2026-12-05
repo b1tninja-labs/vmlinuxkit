@@ -18,6 +18,7 @@ mod pe;
 mod pe_image;
 mod riscv;
 mod uimage;
+mod uki;
 mod x86;
 mod x86_efi;
 
@@ -43,6 +44,10 @@ pub use riscv::RiscvHeader;
 pub use uimage::{
     UIMAGE_HEADER_LEN, UIMAGE_MAGIC, UIMAGE_NAME_LEN, UImageHeader, uimage_arch_name,
     uimage_comp_name, uimage_os_name, uimage_type_name,
+};
+pub use uki::{
+    Addon, Bls, OsRelease, OsValue, Profile, ProfileMeta, Sbat, SectionKind, Text, Uki, UkiSection,
+    UnameCheck, is_addon_file_name, is_uki, profile_selector,
 };
 pub use x86::{LoadFlags, X86Setup, XLoadFlags};
 pub use x86_efi::EfiHandover;
