@@ -51,7 +51,8 @@ if let Some(p) = report.payload {
 ```
 
 Every offset and length read from the image is checked against the slice first; a header that is cut short gives the
-kind with `Report::issue` set, never a panic. A command-line front end that prints the report as JSON is in `cli/`.
+kind with `Report::issue` set, never a panic. The command-line front end in `cli/` (`vmlinuxkit [--json|--text] FILE...`) prints the report as JSON or text; its plan
+and status are in `ROADMAP.md`, "The command-line tool".
 
 ## Develop
 

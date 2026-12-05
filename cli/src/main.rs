@@ -1,41 +1,67 @@
-//! `vmlinuxkit FILE...`: prints what each file is, as one JSON object per line.
+//! `vmlinuxkit [--json|--text] FILE...`: prints what each file is. Read-only: it never writes, extracts,
+//! decompresses, boots or executes anything.
 
+mod args;
 mod json;
+mod text;
 
+use args::{Command, Format};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
-/// Files larger than this are refused rather than read whole.
-const MAX_BYTES: u64 = 1 << 30;
+/// Files larger than this are refused instead of read whole; it bounds the memory the command uses.
+const MAX_BYTES: u64 = 256 << 20;
+
+const USAGE: &str = "usage: vmlinuxkit [--json|--text] FILE...\n\
+prints what each Linux kernel image is (default: one JSON object per line)\n\
+  --json  machine-readable output (default)\n\
+  --text  human-readable output\n\
+  -h, --help, -V, --version\n\
+exit status: 0 all identified, 1 some file unknown, 2 error";
 
 fn read_capped(path: &str) -> io::Result<Vec<u8>> {
     let file = fs::File::open(path)?;
+    if file.metadata()?.is_dir() {
+        return Err(io::Error::other("is a directory"));
+    }
     let mut data = Vec::new();
     file.take(MAX_BYTES + 1).read_to_end(&mut data)?;
     if data.len() as u64 > MAX_BYTES {
-        return Err(io::Error::other("file is larger than 1 GiB"));
+        return Err(io::Error::other("file is larger than 256 MiB"));
     }
     Ok(data)
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
-        eprintln!(
-            "usage: vmlinuxkit FILE...\nprints what each Linux kernel image is, as JSON, one object per line"
-        );
-        return ExitCode::from(2);
-    }
+    let (format, files) = match args::parse(std::env::args().skip(1)) {
+        Ok(Command::Help) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(Command::Version) => {
+            println!("vmlinuxkit {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Ok(Command::Identify { format, files }) => (format, files),
+        Err(msg) => {
+            eprintln!("vmlinuxkit: {msg}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
     let mut unknown = false;
     let mut failed = false;
     let mut out = io::stdout().lock();
-    for path in &args {
+    for path in &files {
         match read_capped(path) {
             Ok(data) => {
                 let report = vmlinuxkit::identify(&data);
                 unknown |= report.kind == vmlinuxkit::Kind::Unknown;
-                if writeln!(out, "{}", json::render(path, &report)).is_err() {
+                let line = match format {
+                    Format::Json => format!("{}\n", json::render(path, &report)),
+                    Format::Text => text::render(path, &report),
+                };
+                if out.write_all(line.as_bytes()).is_err() {
                     return ExitCode::from(2);
                 }
             }

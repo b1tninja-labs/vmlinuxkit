@@ -30,13 +30,9 @@ is the likely authority, not in the corpus today):
   kernel image moved here from `bootkit`'s candidate scope: `bootkit` points at it for boot entries that name one.
 - It never boots, emulates or executes a kernel.
 
-## Name (checked 2026-12-05)
+## Name
 
-The owner chose `vmlinuxkit` on 2026-12-05 (the working name was `kimgkit`). It was 404 on the crates.io, PyPI and npm
-registries and absent from `D:\code` when chosen. Earlier candidates: `kimgkit` (free), `linuxkit` (collides with Docker's
-LinuxKit project), `kernelkit` (taken on crates.io). The name is narrower than the scope (it also covers bzImage, arm64
-Image, uImage, FIT and UKI), which the owner accepted. Trademarks not checked ("Linux" is not in the name).
-`publish = false` stays. The folder is still `D:\code\kimgkit` until the coordinator moves it.
+The owner chose `vmlinuxkit` on 2026-12-05 (it was briefly called `kimgkit`). `publish = false` stays.
 
 ## Owner decisions
 

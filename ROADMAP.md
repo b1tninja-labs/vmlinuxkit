@@ -1,6 +1,6 @@
-# kimgkit roadmap: the obligation matrix and the open decisions
+# vmlinuxkit roadmap: the obligation matrix and the open decisions
 
-Written 2026-12-05 (M0). `kimgkit` is a Rust library crate: a read-only, sans-I/O reader for Linux kernel images.
+Written 2026-12-05 (M0). `vmlinuxkit` is a Rust library crate: a read-only, sans-I/O reader for Linux kernel images.
 `PLAN.md` holds the scope, `docs/sources.md` the source spine, and `docs/facts-boot.md`, `docs/facts-kallsyms.md` and
 `docs/facts-tools.md` the layout facts the rows cite. Rows are `Status | Obligation | Anchor | Test`, the grammar
 `projecthub sync` reads for Rust projects; the row id leads the Obligation cell and the milestone closes it. Nothing is
@@ -27,7 +27,7 @@ Each Obligation carries one tag:
 | Milestone | Ends with | Rows |
 |---|---|---|
 | M0 | Sources found and recorded, roadmap written, owner decisions D1 to D5 asked | none |
-| M1 | The file(1)-style answer: kind, architecture, endianness, protocol, compression, entry, version | `ident.*` |
+| M1 | The file(1)-style answer: kind, architecture, endianness, protocol, compression, entry, version | `ident.*`, `cli.*` (identification part) |
 | M2 | x86 setup header read in full | `x86.*` |
 | M3 | Compressed payload located and its format named; decompressor seam | `payload.*` |
 | M4 | vmlinux link base; kallsyms recovered from a stripped image | `vmlinux.*`, `kallsyms.*` |
@@ -188,6 +188,13 @@ None were downloaded. Each is a file the owner supplies or approves downloading;
 | [open] | `uki.addons`: [parse] Addon PE files (`*.addon.efi`) enumerated for the sections they may hold (M8) | facts-boot §9 | `uki::uki_addons` |
 | [open] | `uki.bls`: [parse] Fields a Boot Loader Specification type #2 entry derives from a UKI (title and version from `.osrel`, options from `.cmdline`); bootkit consumes this (M8) | facts-boot §9 | `uki::uki_bls` |
 | [open] | `uki.real`: [real input] On a real UKI (R4) every section range matches `objdump`/`ukify inspect` output and the inner kernel is identified (M8) | input R4 | `uki::uki_real` |
+| [ok] | `cli.identify-json`: [parse] `vmlinuxkit FILE...` prints one JSON object per file with kind, architecture, bits, byte order, the x86, arm64, ELF and EFI-stub headers, the payload range and format, and `issue`; absent facts are `null` (M1) | facts-tools §6 (file(1) fields); PLAN.md | `cli::cli_identify_json` |
+| [ok] | `cli.text`: [parse] `--text` prints the same facts as short human-readable lines, omitting what the image does not say (M1) | facts-tools §6 | `cli::cli_text` |
+| [ok] | `cli.args`: [parse] Hand-rolled argument parsing with no dependency: `--json`, `--text`, `--`, `-h`, `-V`, file names; an unknown option is an error with usage (M1) | AGENTS.md invariants | `cli::cli_args` |
+| [ok] | `cli.exit-codes`: [parse] Exit 0 when every file is identified, 1 when some file is not a known kernel image, 2 when a file cannot be read or the arguments are wrong; a failing file does not stop the others (M1) | AGENTS.md invariants | `cli::cli_exit_codes` |
+| [ok] | `cli.hostile`: [parse] Empty, truncated, directory and garbage inputs never panic; files over 256 MiB are refused, which bounds memory; output is one object or a few lines per file (M1) | AGENTS.md invariants | `cli::cli_hostile` |
+| [open] | `cli.recovery-report`: [heuristic] Later: kallsyms and `__ksymtab`/`__kcrctab` recovery reports as JSON and text, read-only. Waits on the M4 and M5 rows (M4) | facts-kallsyms §1, §2 | `cli::cli_recovery_report` |
+| [open] | `cli.heuristic-flag`: [heuristic] Later: every recovered table in the output carries `method` (`header` or `heuristic`) and its evidence (which cross-checks passed), so a search result is never presented as a parsed field (M4) | ROADMAP, How a heuristic is validated | `cli::cli_heuristic_flag` |
 
 ## What can be built next, and what cannot
 
@@ -203,6 +210,36 @@ None were downloaded. Each is a file the owner supplies or approves downloading;
   `arm.zimage.magic`, `uimage.multi` (see "Not read yet" in `docs/sources.md`).
 - **Needs a real kernel to close:** `ident.real`, `x86.real`, `kallsyms.system-map`, `ksymtab.real`, `uki.real`, and the
   real-input step of every `[heuristic]` row.
+
+
+## The command-line tool
+
+`vmlinuxkit` (crate `vmlinuxkit-cli`, in `cli/`) turns the library into a tool: a `file(1)` for kernel images, and later
+the vmlinux-to-elf-like recovery reports. Read-only by design: it never writes, extracts, decompresses, boots or
+executes anything. No dependency of any kind, argument parsing included; the library stays `no_std`, only the binary
+uses `std`.
+
+**What exists (rows `cli.*` marked `[ok]`).**
+
+- `vmlinuxkit [--json|--text] [--] FILE...`; `-h`, `-V`. JSON (default) is one object per file per line with the fields
+  `file`, `kind`, `arch`, `bits`, `endian`, `x86`, `arm64`, `elf`, `efi_stub`, `payload`, `issue`; absent facts are `null`,
+  and a header that was cut short keeps what was read and says why in `issue`. `--text` prints short lines.
+- Exit status 0 when every file is identified, 1 when some file is not a known kernel image, 2 on a read or usage error.
+- Hostile input: empty, truncated, directory and garbage inputs do not panic; a file over 256 MiB is refused, so memory
+  is bounded by that cap plus the small report.
+
+**What is left, in order.**
+
+1. Load address and entry per kind in the output (x86 `code32_start`, arm64 effective text offset are in the library;
+   ELF entry is printed) and the version banner of a `vmlinux` (`meta.banner-find`, M6).
+2. RISC-V, ARM zImage, uImage, FDT/FIT and UKI kinds as their library rows land (M7, M8).
+3. Recovery reports (`cli.recovery-report`, M4, M5): kallsyms symbol count, token table, offsets layout, base address;
+   `__ksymtab`/`__kcrctab` counts and layout; as JSON and a text view, still read-only (no ELF writing in the MVP).
+4. `cli.heuristic-flag`: every recovered table carries `method` (`header` for a documented field, `heuristic` for a search)
+   and its evidence (which cross-checks passed), so a search result is never presented as a parsed field. The
+   heuristic rows (`[heuristic]` in the table) are exactly the ones that will be flagged.
+5. A decompressor seam on the command line is not planned (D2): the tool reports the payload range and format and leaves
+   decompression to the caller's tools.
 
 ## Boundaries restated
 
