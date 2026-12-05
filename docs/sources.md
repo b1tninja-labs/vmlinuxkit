@@ -280,6 +280,40 @@ copied.
   false`; the other two (a `89 4c 5a` and a `5d 00 00 00`, 13.5 MB and 13.9 MB in) are chance matches inside the compressed data and
   carry no header evidence. So a signature alone is a weak signal, and only a decompression to a kernel confirms a candidate.
   One gzip kernel does not close the row (R2, R3).
+## Re-verification for the M8 slice (2026-12-05)
+
+Re-read as raw text with `curl` and a tag-stripping script (not the summarising fetcher), then compared with `facts-boot` §9.
+The systemd files are at tag `v258` of `systemd/systemd` on `raw.githubusercontent.com`; read to understand, nothing copied.
+
+- **UAPI.5 Unified Kernel Images** (`https://uapi-group.org/specifications/specs/unified_kernel_image/`, "Version 1.0 Initial
+  Release", fetched 2026-12-05): the section list and its canonical order (`.linux`, `.osrel`, `.cmdline`, `.initrd`, `.ucode`,
+  `.splash`, `.dtb`, `.dtbauto`, `.efifw`, `.hwids`, `.uname`, `.sbat`, `.pcrsig`, `.pcrpkey`); "only the `.linux` section is
+  required"; all singletons "except for the `.dtbauto` and `.efifw` sections"; the Subsystem field 0x0A; PE addons (no `.linux`;
+  at least one of `.cmdline`, `.dtb`, `.dtbauto`, `.ucode`, `.initrd`; `.uname` must match exactly when both have one; the
+  Machine field should be native; extension `.addon.efi`); `.pcrsig` is the one section not measured; multi-profile UKIs
+  (`.profile` separates profiles, the sections before the first form the base profile, profiles are numbered from zero and
+  selected by `@0 `, `@1 ` ... prefixing the command line, a profile's sections override same-named base sections, no selector
+  means @0, `.profile` holds `ID=` and `TITLE=` in the `.osrel` syntax). The page labels the `.linux` row "ELF kernel" in its
+  example and does not say whether the section holds a PE image or a bare kernel, so `uki.recurse` reports what `identify` finds.
+- **systemd-stub(7)** (`man/systemd-stub.xml` at `v258`): the same section list with `.dtbauto` and **`.hwids`** (not `.efifw`)
+  named as the repeatable ones, which contradicts UAPI.5 on `.hwids` and `.efifw`; the crate counts occurrences and treats all
+  three as repeatable. Addons are `*.addon.efi` under `<uki>.efi.extra.d/` and `/loader/addons/`; `.uname` of an addon must match.
+  A UKI with no `.profile` is equivalent to one with a single profile @0.
+- **`src/boot/pe.c` and `stub.c`** (`v258`): a section is located by exact name, the first match wins within a profile; the bytes
+  read are `MIN(SizeOfRawData, VirtualSize)`; the base profile is read first and the selected profile's sections are read into the
+  same slots afterwards, so a profile section replaces the base one of the same name; profile N starts at the Nth `.profile`
+  in section-table order and ends at the next. The selector is `@`, one or more decimal digits (overflow of `u32` is not a
+  selector), then exactly one space (removed) or the end of the string; the first argument of an EFI shell invocation may also be
+  `@N`. Addon file names are matched with `endswith_no_case(".addon.efi")`; the stub compares `.uname` bytes exactly.
+- **os-release(5)** (`man/os-release.xml` at `v258`): newline-separated shell-compatible assignments, quotes required for special
+  characters, shell-style backslash escapes, `#` comment lines, blank lines, no concatenation of quoted strings, and "readers
+  should pick the entries later in the file in case of repeats".
+- **Boot Loader Specification** (`https://uapi-group.org/specifications/specs/boot_loader_specification/`, fetched 2026-12-05,
+  "Type #2 EFI Unified Kernel Images"): a UKI in `/EFI/Linux/`; the `.osrel` section generates the entry, `PRETTY_NAME=` and
+  `VERSION_ID=` are used as `title` and `version` of a type #1 entry, `.cmdline` instead of `options`. `.uname` is not mentioned.
+- **Not confirmed**: whether real UKIs store NUL terminators in `.cmdline`, `.uname` and `.osrel` (the decoded views trim
+  trailing NULs and keep the raw bytes), and that the x86 `kernel_version` string begins with the `uname -r` release; both need
+  the real UKI of input R4 (`uki.real`, `uki.recurse` stay open or partly open).
 
 ## Not read yet
 

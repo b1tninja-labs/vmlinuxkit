@@ -42,6 +42,7 @@ fn kind(k: Kind) -> String {
         Kind::Fdt => "fdt".into(),
         Kind::Fit => "fit".into(),
         Kind::UImage => "uimage".into(),
+        Kind::Uki => "uki".into(),
         Kind::Elf => "elf".into(),
         Kind::Pe => "pe".into(),
         Kind::Compressed(c) => format!("compressed-{}", compression(c)),
