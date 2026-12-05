@@ -112,10 +112,10 @@ None were downloaded. Each is a file the owner supplies or approves downloading;
 | [ok] | `x86.hdr.setup-sects`: [parse] `setup_sects` 0 means 4 and the protected-mode code starts at (n+1)*512. The `header.S` comment that the field stores 'minus one' is wrong against boot.rst; settled on 2026-12-05 on a real bzImage, whose compressed payload starts exactly at (n+1)*512 plus payload_offset (M2) | facts-boot §1a, §1e | `x86::x86_hdr_setup_sects` |
 | [ok] | `x86.hdr.version-string`: [parse] kernel_version string at file offset 0x200 plus the u16 at 0x20E, NUL-terminated and bounds-checked against setup size and file length (M2) | facts-boot §1a, §1i | `x86::x86_hdr_version_string` |
 | [ok] | `x86.hdr.loadflags`: [parse] loadflags and xloadflags decoded into named bools; unknown bits kept raw (M2) | facts-boot §1b, §1c | `x86::x86_hdr_loadflags` |
-| [open] | `x86.hdr.loader`: [parse] type_of_loader and ext_loader_type decoded to the loader table; unknown ids reported as numbers (M2) | facts-boot §1h | `x86::x86_hdr_loader` |
+| [ok] | `x86.hdr.loader`: [parse] type_of_loader, ext_loader_ver and ext_loader_type decoded to the loader table (`0xE` plus ext type + 0x10; version widened by ext_loader_ver); unknown ids reported as numbers; 0xFF undefined; extended fields absent before 2.02 (M2) | facts-boot §1h; boot.rst v6.12/v6.18, re-verified in `docs/sources.md` | `x86::x86_hdr_loader` |
 | [ok] | `x86.hdr.sizes`: [parse] syssize (16-byte paragraphs, 4 bytes only from 2.04), init_size, pref_address, kernel_alignment, min_alignment and cmdline_size surfaced with version gating (M2) | facts-boot §1a | `x86::x86_hdr_sizes` |
-| [open] | `x86.pe`: [parse] A bzImage with `MZ`: PE header at e_lfanew, section table (`.setup`, `.text`, `.data`, optional `.compat` and `.sbat`); entry and handover offsets reported. Needs the pekit seam (owner decision D1) (M2) | facts-boot §1e; UEFI 2.11 §2.1.1; pekit | `x86::x86_pe` |
-| [open] | `x86.kernel-info`: [parse] `kernel_info` at kernel_info_offset from the protected-mode start: `LToP` magic, size, size_total, setup_type_max (M2) | facts-boot §1f | `x86::x86_kernel_info` |
+| [ok] | `x86.pe`: [parse] A bzImage with `MZ`: PE header at e_lfanew, section table (`.setup`, `.text`, `.data`, optional `.compat` and `.sbat`); entry (RVA and file offset) and EFI handover offsets reported. Done with a small in-crate section-table reader (no `pekit` dependency; D1 stays open for the other PE rows); hostile cases in `x86::x86_pe_hostile` (M2) | facts-boot §1e; header.S v6.6/v6.12/v6.18; pe-format; re-verified in `docs/sources.md` | `x86::x86_pe` |
+| [ok] | `x86.kernel-info`: [parse] `kernel_info` at kernel_info_offset from the protected-mode start: `LToP` magic, size, size_total, setup_type_max (only when size >= 16), variable data bounded by size_total and the file (M2) | facts-boot §1f; boot.rst v6.12/v6.18, re-verified in `docs/sources.md` | `x86::x86_kernel_info` |
 | [ok] | `x86.hostile`: [parse] Offsets and sizes in the header (kernel_version pointer, payload range, kernel_info_offset) are checked against the file and a cap before use (M2) | AGENTS.md invariants | `x86::x86_hostile` |
 | [open] | `x86.real`: [real input] On real bzImages (R1, R2) every parsed field equals what the distribution's tooling reports; the protocol version and version string agree with the matching vmlinux banner (M2) | inputs R1, R2 | `x86::x86_real` |
 | [ok] | `payload.locate`: [parse] x86 compressed payload range from payload_offset and payload_length (2.08+), validated inside the image; the end of the protected-mode image from syssize (M3) | facts-boot §1a, §10 | `payload::payload_locate` |
@@ -205,7 +205,7 @@ None were downloaded. Each is a file the owner supplies or approves downloading;
   `fit.configs`, `fit.image`, `arm64.header`, `riscv.header`, `meta.banner-parse`, `uki.sections`, `uki.text-sections`,
   and the synthetic-emitter and negative-control rows of M4 and M5. Re-check a value against its page first
   (`docs/facts-boot.md` is "as extracted").
-- **Needs an owner decision first:** `x86.pe`, `arm64.pe`, `vmlinux.elf` and `uki.*` (D1), `rebuild.*` (D3).
+- **Needs an owner decision first:** `arm64.pe`, `vmlinux.elf` and `uki.*` (D1), `rebuild.*` (D3).
 - **Blocked on a source:** `ident.zboot`, `ident.other-arch`, `payload.frame.others`, `loongarch.header`,
   `arm.zimage.magic`, `uimage.multi` (see "Not read yet" in `docs/sources.md`).
 - **Needs a real kernel to close:** `ident.real`, `x86.real`, `kallsyms.system-map`, `ksymtab.real`, `uki.real`, and the
