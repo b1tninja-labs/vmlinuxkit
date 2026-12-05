@@ -132,6 +132,47 @@ others). "Blocks" lists the roadmap rows that cannot go from `[open]` to `[ok]` 
 | **Compression formats** | xz file format, LZMA specification, bzip2 stream format (no official specification exists; the reference implementation's format description), LZ4 frame format and the legacy frame, LZO (no format document; the reference implementation), Zstandard frame (RFC 8878 is already in primarysource) | ~1 MB | `payload.frame.*`, `payload.sniff-scan`, `meta.ikconfig` inflate seam |
 | **Linux ELF notes** | the Xen ELF note definitions, GNU build-id note, `include/linux/elfnote.h` | small | `vmlinux.notes` |
 
+## Re-verification for the M7 slice (2026-12-05)
+
+Re-read from raw primary text with `curl`-style fetches (a script, not a summarising fetcher), then compared with
+`facts-boot`. Kernel files are at tag `v6.12` of `torvalds/linux` on `raw.githubusercontent.com`; read to understand, nothing
+copied.
+
+- **arm64 header** (`Documentation/arch/arm64/booting.rst`, v6.12, "Image header"): the 64-byte struct (`code0`, `code1`,
+  `text_offset` 8, `image_size` 0x10, `flags` 0x18, `res2` to `res4`, `magic` 0x38 = 0x644d5241, `res5` 0x3C "used for PE COFF
+  offset"), the little-endian rule from v3.17, the flags bits (0 endianness, 1 to 2 page size 0/4K/16K/64K, 3 placement, 4 to 63
+  reserved) and the image_size 0 / 0x80000 rule. Matches `facts-boot` §2 exactly.
+- **RISC-V header** (`Documentation/arch/riscv/boot-image-header.rst`, v6.12): `code0`, `code1`, `text_offset` 8, `image_size`
+  0x10, `flags` 0x18 (bit 0 only), `version` 0x20 (minor bits 0 to 15, major 16 to 31, current 0.2), `res1` 0x24, `res2` 0x28,
+  `magic` 0x30 = 0x5643534952 ("RISCV", deprecated as of 0.2), `magic2` 0x38 = 0x05435352 ("RSC\x05"), `res3` 0x3C (PE offset;
+  `code0` is "MZ" with the EFI stub). Matches `facts-boot` §4. Old images carry only `magic`: the reader accepts either.
+- **FDT** (Devicetree Specification v0.4, `source/chapter5-flattened-format.rst` in `devicetree-org/devicetree-specification`
+  at tag `v0.4`): header of ten big-endian words (`magic` 0xd00dfeed, `totalsize`, `off_dt_struct`, `off_dt_strings`,
+  `off_mem_rsvmap`, `version`, `last_comp_version`, `boot_cpuid_phys`, `size_dt_strings`, `size_dt_struct`: offsets 0 to 36, 40
+  bytes), version 17 with `last_comp_version` 16, the order header / reservation block / structure block / strings block, the
+  8-byte alignment of the reservation block and 4-byte alignment of the structure block, `fdt_reserve_entry` as two u64 ended by
+  0/0, and the tokens `FDT_BEGIN_NODE` 1, `FDT_END_NODE` 2, `FDT_PROP` 3 (`len`, `nameoff`, value padded to 4), `FDT_NOP` 4,
+  `FDT_END` 9, with names NUL-terminated and padded to 4 and properties before children. Matches `facts-boot` §8a. The spec says
+  nothing of versions before 17, so a header with `version` under 17 is refused rather than guessed (the header was shorter).
+- **FIT** (U-Boot `doc/usage/fit/source_file_format.rst` at tag `v2024.01`, the last tag that carries the text: from v2025.01 the
+  file is a pointer to FitSpec): root `/images` and `/configurations` mandatory; `default` on `/configurations`; per
+  configuration `kernel` or `firmware` (control passes to the firmware), `fdt` (a list of unit names), `loadables`; per image
+  `description`, `type`, `arch`, `os`, `compression`, `load`, `entry` (size from the root's `#address-cells`; the reader takes
+  four or eight bytes as stored), `data` or the external forms `data-offset` (from the 4-byte boundary after the devicetree) and
+  `data-position` (a machine address), `data-size`, and `hash-N` nodes with `algo` and `value`. FitSpec chapter 5 itself
+  (`fitspec.osfw.foundation`) was not read, so a FIT that relies on a rule only FitSpec states is outside the checked set.
+  Hash checking is `fit.hash`, not built.
+- **ARM zImage magic** (`arch/arm/boot/compressed/vmlinux.lds.S`, v6.12): `_magic_sig = ZIMAGE_MAGIC(0x016f2818)`, byte-swapped by
+  the macro in a BE8 build; `_magic_start`, `_magic_end` and `_magic_table = _table_start - _start` follow. `head.S` v6.12 puts,
+  after `W(b) 1f`, the words `_magic_sig`, `_magic_start`, `_magic_end`, `0x04030201` (endianness flag), `0x45454545` and
+  `_magic_table`, with a comment that eight `nop`s fill the first 32 bytes, which makes the magic word offset 0x24. The value is
+  now confirmed in the kernel tree (not only in U-Boot and u-root). The `.table` contents in the linker script (a length 6,
+  `0x5a534c4b`, the piggy size address, bss size, `TEXT_OFFSET`, `MALLOC_SIZE`, 0) are listed but their meaning is not
+  documented in anything read. `efi-header.S` was rate limited (HTTP 429), so the `MZ` variant at 0x3C stays unconfirmed.
+- **LoongArch** (`Documentation/arch/loongarch/booting.rst`, v6.12) was read again: the table gives `res1`, `res2`, `res3` and
+  `LINUX_PE_MAGIC` at 56 and `pe_header` at 60 without a value for `LINUX_PE_MAGIC`; `asm/image.h` at v6.12 does not exist (404).
+  The conflict stays open.
+
 ## Not read yet
 
 - LoongArch header at a pinned tag; ARM `head.S` zImage magic; arm 32-bit `head.S` (rate limited); legacy uImage multi-file
