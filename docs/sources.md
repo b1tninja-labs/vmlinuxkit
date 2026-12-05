@@ -314,11 +314,50 @@ The systemd files are at tag `v258` of `systemd/systemd` on `raw.githubuserconte
 - **Not confirmed**: whether real UKIs store NUL terminators in `.cmdline`, `.uname` and `.osrel` (the decoded views trim
   trailing NULs and keep the raw bytes), and that the x86 `kernel_version` string begins with the `uname -r` release; both need
   the real UKI of input R4 (`uki.real`, `uki.recurse` stay open or partly open).
+## Banner and ELF notes re-verified (2026-12-05)
+
+Kernel files at tag `v6.12` of `torvalds/linux`, fetched by a script (`urllib`, one file at a time, retried after HTTP 429) and
+read in full, not through a summarising fetcher; read to understand, nothing copied.
+
+- **Banner** (`init/version-timestamp.c`): `linux_banner[] = "Linux version " UTS_RELEASE " (" LINUX_COMPILE_BY "@"
+  LINUX_COMPILE_HOST ") (" LINUX_COMPILER ") " UTS_VERSION "\n"`, and `init_uts_ns` carries `UTS_SYSNAME`, `UTS_NODENAME`,
+  `UTS_RELEASE`, `UTS_VERSION`, `UTS_MACHINE`, `UTS_DOMAINNAME` in that order. `scripts/mkcompile_h`: `LINUX_COMPILE_BY` is
+  `whoami` (one backslash doubled) or `KBUILD_BUILD_USER`, `LINUX_COMPILE_HOST` is `uname -n` or `KBUILD_BUILD_HOST`,
+  `LINUX_COMPILER` is `"${CC_VERSION}, ${LD_VERSION}"` with the linker's first version line stripped of a trailing
+  `(compatible with ...)` and trailing blanks. `init/Makefile`: `UTS_VERSION` is `#` plus the build version, then `SMP`
+  (`CONFIG_SMP`), then one of `PREEMPT` (`CONFIG_PREEMPT_BUILD`), `PREEMPT_DYNAMIC`, `PREEMPT_RT` (the last assignment wins),
+  then the build timestamp, all passed through `cut -b -64`. So the build number and the timestamp are not always present
+  and a long timestamp can be cut. `include/linux/uts.h`: `UTS_SYSNAME` "Linux", `UTS_DOMAINNAME` "(none)".
+- **Placeholder banner, observed.** The real 6.6.87.2 WSL2 `vmlinux` holds the banner twice: first with `UTS_VERSION` equal to
+  `# SMP PREEMPT_DYNAMIC ` (no number, no timestamp: the `version.c` copy linked before the final link) and later with
+  `#1 SMP PREEMPT_DYNAMIC Thu Jun  5 18:30:46 UTC 2025`. The bzImage header string is `<release> (<user>@<host>) <final
+  UTS_VERSION>`. A search that takes the first hit reports the placeholder; `find_banner` prefers a hit with a number and a
+  timestamp. The `init/version.c` text of `linux_proc_banner` (`%s version %s (...)`) also sits in the image and is not a hit.
+- **ELF note layout** (`include/uapi/linux/elf.h`: `Elf32_Nhdr` and `Elf64_Nhdr` are three `Word` fields, `n_namesz`,
+  `n_descsz`, `n_type`, both classes; `include/linux/elfnote.h`: the assembler macro writes `.long namesz`, `.long descsz`,
+  `.long type`, the name, then `.balign 4`, the descriptor, `.balign 4`, and the C macro aligns name and descriptor to
+  `sizeof(Elf_Word)`). gABI (`D:\reference\elf`, `gabi` `5.pheader.note-section`, Figure 5-7) says the words are 8 bytes in a
+  64-bit file and pads to 8 or 4 by class; the kernel and the real image use 4. The reader pads to 4, and to 8 when the
+  segment's `p_align` is 8. Names are NUL-terminated and counted with the NUL.
+- **Notes the kernel writes.** `include/linux/build-salt.h`: `LINUX_ELFNOTE_BUILD_SALT` 0x100, name `Linux`, descriptor
+  `.asciz CONFIG_BUILD_SALT`. `arch/x86/platform/pvh/head.S`: `ELFNOTE(Xen, XEN_ELFNOTE_PHYS32_ENTRY, _ASM_PTR (pvh_start_xen -
+  __START_KERNEL_map))` (pointer width) and, when relocatable, `ELFNOTE(Xen, XEN_ELFNOTE_PHYS32_RELOC, .long
+  CONFIG_PHYSICAL_ALIGN; .long LOAD_PHYSICAL_ADDR; .long KERNEL_IMAGE_SIZE - 1)`. `include/xen/interface/elfnote.h`:
+  `XEN_ELFNOTE_PHYS32_ENTRY` 18 and `XEN_ELFNOTE_PHYS32_RELOC` 19 (up to three 32-bit values: alignment, minimum address,
+  maximum address). `lib/buildid.c`: `BUILD_ID` 3, note name `GNU`. The real image also has `Linux` type 0x101 (4 zero bytes)
+  and Xen notes of types 1, 3 to 10, 13 to 17 that were not read in any source here, so they stay raw.
+- **Program headers** (gABI `4.eheader`, `5.pheader`): 32-bit `e_phoff` 28, `e_phentsize` 42, `e_phnum` 44, and `Elf32_Phdr`
+  `p_type, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_flags, p_align`; 64-bit `e_phoff` 32, `e_phentsize` 54, `e_phnum`
+  56, and `Elf64_Phdr` `p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align`; `PT_LOAD` 1 and `PT_NOTE` 4
+  (also `include/uapi/linux/elf.h`); `PF_X` 1, `PF_W` 2, `PF_R` 4 (`5.pheader.segment-permissions`). Observed on the real
+  image: four `PT_LOAD` segments, the second-to-last linked at virtual address 0 (the per-CPU segment of an x86-64 SMP
+  kernel, consistent with `facts-kallsyms` section 6), which is why the link base is the lowest *executable* load, here
+  `0xffffffff81000000` over `0x1000000`.
 
 ## Not read yet
 
 - LoongArch header at a pinned tag; ARM `head.S` zImage magic; arm 32-bit `head.S` (rate limited); legacy uImage multi-file
-  layout; FitSpec chapter 5; zboot header; IKHEADERS detail; build-id note generation; 32-bit x86 relocations;
+  layout; FitSpec chapter 5; zboot header; IKHEADERS detail; build-id note generation (`ld --build-id`); the Xen note types other than 18 and 19; the `Linux` note of type 0x101; 32-bit x86 relocations;
   architectures other than x86, arm, arm64, RISC-V and LoongArch.
 - The `PE`/`COFF` text of `pe-format.json` for `.linux` and the other UKI sections (the stub's own `.setup`, `.compat`
   and `.sbat` are read, see above).

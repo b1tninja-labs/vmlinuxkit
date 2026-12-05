@@ -1,7 +1,8 @@
 //! The human-readable view of a report.
 
+use crate::extra::{Extra, hex};
 use std::fmt::Write;
-use vmlinuxkit::{Arch, Endian, Kind, PayloadFormat, Report};
+use vmlinuxkit::{Arch, Endian, Kind, KnownNote, PayloadFormat, Preempt, Report};
 
 fn describe(r: &Report<'_>) -> String {
     match r.kind {
@@ -20,9 +21,160 @@ fn describe(r: &Report<'_>) -> String {
     }
 }
 
-/// Renders a report as lines of `name: value`, omitting what the image does not say.
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)]
+fn more(o: &mut String, r: &Report<'_>, data: &[u8], extra: &Extra<'_>) {
+    if let Some(x) = &r.x86 {
+        let l = x.boot_loader();
+        if l.undefined {
+            o.push_str("  boot loader: undefined (0xff)\n");
+        } else {
+            let name = l.name.unwrap_or("unassigned");
+            let id = l.id.map_or_else(|| "?".to_string(), |i| format!("{i:#x}"));
+            let ver = l
+                .version
+                .map_or_else(|| "?".to_string(), |v| format!("{v:#x}"));
+            let _ = writeln!(o, "  boot loader: {name} (id {id}, version {ver})");
+        }
+        if let Some(h) = x.efi_handover() {
+            if let Some(a) = h.entry_32 {
+                let _ = writeln!(o, "  EFI handover 32-bit entry: +{a:#x}");
+            }
+            if let Some(a) = h.entry_64 {
+                let _ = writeln!(o, "  EFI handover 64-bit entry: +{a:#x}");
+            }
+        }
+    }
+    if let Some(k) = &extra.kernel_info {
+        let _ = writeln!(
+            o,
+            "  kernel_info: at {:#x}, size {}, total {}",
+            k.offset, k.size, k.size_total
+        );
+    }
+    if let Some(e) = extra.kernel_info_issue {
+        let _ = writeln!(o, "  warning: kernel_info: {e}");
+    }
+    if let Some(pe) = &extra.pe {
+        let names: Vec<String> = pe
+            .sections()
+            .map(|s| String::from_utf8_lossy(s.name()).into_owned())
+            .collect();
+        let _ = writeln!(
+            o,
+            "  EFI sections: {} (entry RVA {:#x})",
+            names.join(" "),
+            pe.entry_rva
+        );
+    }
+    if let Some(h) = &r.riscv {
+        let _ = writeln!(
+            o,
+            "  RISC-V header: version {}.{}, text offset {:#x}, image size {}",
+            h.version_major(),
+            h.version_minor(),
+            h.text_offset,
+            h.image_size
+        );
+    }
+    if let Some(h) = &r.fdt {
+        let _ = writeln!(
+            o,
+            "  devicetree: version {} (compatible down to {}), {} bytes",
+            h.version, h.last_comp_version, h.totalsize
+        );
+    }
+    if let Some(u) = &r.uimage {
+        let _ = writeln!(
+            o,
+            "  uImage: {} {} {} {}, name \"{}\", load {:#x}, entry {:#x}, {} bytes, header CRC {}, data CRC {}",
+            u.os_name().unwrap_or("os?"),
+            u.arch_name().unwrap_or("arch?"),
+            u.type_name().unwrap_or("type?"),
+            u.comp_name().unwrap_or("comp?"),
+            String::from_utf8_lossy(u.name()),
+            u.load,
+            u.entry,
+            u.size,
+            if u.header_crc_valid(data) {
+                "ok"
+            } else {
+                "bad"
+            },
+            if u.data_crc_valid(data) { "ok" } else { "bad" },
+        );
+    }
+    if let Some(v) = &extra.vmlinux {
+        if let Some(b) = v.link_base() {
+            let _ = writeln!(
+                o,
+                "  link base: virtual {:#x}, physical {:#x}",
+                b.vaddr, b.paddr
+            );
+        }
+        let _ = writeln!(o, "  load segments: {}", v.load_segments().count());
+        for n in v.notes() {
+            match n {
+                Ok(n) => {
+                    let k = n.known();
+                    let detail = match &k {
+                        KnownNote::GnuBuildId(b) => format!("build id {}", hex(b, 64)),
+                        KnownNote::LinuxBuildSalt(s) => {
+                            format!("build salt \"{}\"", String::from_utf8_lossy(s))
+                        }
+                        KnownNote::XenPhys32Entry(a) => format!("PVH entry {a:#x}"),
+                        KnownNote::XenPhys32Reloc { .. } => "PVH relocation".to_string(),
+                        _ => format!("{} bytes", n.desc.len()),
+                    };
+                    let _ = writeln!(
+                        o,
+                        "  note: {} type {:#x}: {detail}",
+                        String::from_utf8_lossy(n.name),
+                        n.kind
+                    );
+                }
+                Err(e) => {
+                    let _ = writeln!(o, "  warning: note: {e}");
+                }
+            }
+        }
+    }
+    if let Some(b) = &extra.banner {
+        let _ = writeln!(
+            o,
+            "  banner (found by search): {}",
+            String::from_utf8_lossy(b.text)
+        );
+        let _ = writeln!(o, "  release: {}", String::from_utf8_lossy(b.release));
+        if let Some(n) = b.build_number {
+            let _ = writeln!(o, "  build number: {n}");
+        }
+        let flags = format!(
+            "{}{}",
+            if b.smp { "SMP " } else { "" },
+            match b.preempt {
+                Preempt::Preempt => "PREEMPT",
+                Preempt::Dynamic => "PREEMPT_DYNAMIC",
+                Preempt::Rt => "PREEMPT_RT",
+                _ => "",
+            }
+        );
+        if !flags.trim().is_empty() {
+            let _ = writeln!(o, "  build flags: {}", flags.trim());
+        }
+    }
+}
+
+/// Renders a report with no image bytes to read further facts from.
+#[cfg(test)]
 #[must_use]
 pub fn render(file: &str, r: &Report<'_>) -> String {
+    render_full(file, r, &[])
+}
+
+/// Renders a report as lines of `name: value`, omitting what the image does not say.
+#[must_use]
+pub fn render_full(file: &str, r: &Report<'_>, data: &[u8]) -> String {
+    let extra = Extra::gather(r, data);
     let mut o = format!("{file}: {}\n", describe(r));
     if let Some(a) = r.arch {
         let name = match a {
@@ -86,6 +238,7 @@ pub fn render(file: &str, r: &Report<'_>) -> String {
             p.offset + p.length
         );
     }
+    more(&mut o, r, data, &extra);
     if let Some(e) = r.issue {
         let _ = writeln!(o, "  warning: {e}");
     }

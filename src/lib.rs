@@ -14,6 +14,7 @@ mod gzip;
 mod ident;
 mod kernel_info;
 mod loader;
+mod meta;
 mod payload;
 mod pe;
 mod pe_image;
@@ -22,6 +23,7 @@ mod scan;
 mod uimage;
 mod validate;
 mod uki;
+mod vmlinux;
 mod x86;
 mod x86_efi;
 mod zstd;
@@ -42,6 +44,7 @@ pub use gzip::{GzipHeader, GzipMember, GzipTrailer};
 pub use ident::{Arch, Kind, Report, identify};
 pub use kernel_info::KernelInfo;
 pub use loader::BootLoader;
+pub use meta::{Banner, Banners, MAX_BANNER, Preempt, find_banner, find_banners};
 pub use payload::{Compression, Payload, PayloadFormat, sniff_payload, sniff_wrapper};
 pub use pe::PeHeader;
 pub use pe_image::{CompatEntries, CompatEntry, PeImage, PeSection};
@@ -56,6 +59,7 @@ pub use uki::{
     Addon, Bls, OsRelease, OsValue, Profile, ProfileMeta, Sbat, SectionKind, Text, Uki, UkiSection,
     UnameCheck, is_addon_file_name, is_uki, profile_selector,
 };
+pub use vmlinux::{KnownNote, LinkBase, Note, Notes, PT_LOAD, PT_NOTE, Segment, Vmlinux};
 pub use x86::{LoadFlags, X86Setup, XLoadFlags};
 pub use x86_efi::EfiHandover;
 pub use zstd::{ZSTD_MAGIC, ZstdFrameHeader};
