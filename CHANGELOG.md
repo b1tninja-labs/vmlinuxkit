@@ -11,4 +11,10 @@
   devicetree reader (`Fdt`: header, reservation block, structure walk, node and property lookup, depth cap 64) and a FIT view
   over it (`Fit`: configurations, default kernel, image nodes, inline and external data, declared hashes); the 32-bit ARM
   `zImage` magic and words. `identify` reports `Kind::RiscvImage`, `Kind::Fdt` and `Kind::Fit`. Hash checking is not built.
+- M6 and M4 slice (2026-12-05): `Banner` (a version banner split into release, user, host, compiler, linker, UTS version, build
+  number, SMP and preempt flags) and `find_banner` / `find_banners` (a bounded search that prefers the final banner over the
+  placeholder a kernel links first); `Vmlinux` (program headers, `PT_LOAD` segments, entry, link base) and `Notes` (the
+  `PT_NOTE` notes, with the Linux build salt, GNU build-id and Xen PVH notes decoded). The command prints the x86 loader, EFI
+  handover and `kernel_info`, the PE section names, the RISC-V, devicetree and uImage headers, and for a `vmlinux` its link
+  base, segments, notes and banner.
 - Nothing is published; `publish = false`.
