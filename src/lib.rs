@@ -13,11 +13,13 @@ mod gzip;
 mod ident;
 mod kernel_info;
 mod loader;
+mod meta;
 mod payload;
 mod pe;
 mod pe_image;
 mod riscv;
 mod uimage;
+mod vmlinux;
 mod x86;
 mod x86_efi;
 
@@ -36,6 +38,7 @@ pub use gzip::{GzipHeader, GzipMember, GzipTrailer};
 pub use ident::{Arch, Kind, Report, identify};
 pub use kernel_info::KernelInfo;
 pub use loader::BootLoader;
+pub use meta::{Banner, Banners, MAX_BANNER, Preempt, find_banner, find_banners};
 pub use payload::{Compression, Payload, PayloadFormat, sniff_payload, sniff_wrapper};
 pub use pe::PeHeader;
 pub use pe_image::{CompatEntries, CompatEntry, PeImage, PeSection};
@@ -44,6 +47,7 @@ pub use uimage::{
     UIMAGE_HEADER_LEN, UIMAGE_MAGIC, UIMAGE_NAME_LEN, UImageHeader, uimage_arch_name,
     uimage_comp_name, uimage_os_name, uimage_type_name,
 };
+pub use vmlinux::{KnownNote, LinkBase, Note, Notes, PT_LOAD, PT_NOTE, Segment, Vmlinux};
 pub use x86::{LoadFlags, X86Setup, XLoadFlags};
 pub use x86_efi::EfiHandover;
 
