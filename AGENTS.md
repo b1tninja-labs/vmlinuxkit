@@ -1,6 +1,6 @@
 # Instructions for coding agents
 
-`kimgkit` is a Rust crate (edition 2024, MSRV 1.85): a read-only, sans-I/O reader for Linux kernel images. This file
+`vmlinuxkit` is a Rust crate (edition 2024, MSRV 1.85): a read-only, sans-I/O reader for Linux kernel images. This file
 takes precedence over `D:\code\AGENTS.md` for work in this project. Read `docs/layout.md` before adding modules.
 
 Read in this order: `PLAN.md` (scope and boundaries), `ROADMAP.md` (the obligation matrix, the heuristic-validation

@@ -1,6 +1,6 @@
-# kimgkit roadmap: the obligation matrix and the open decisions
+# vmlinuxkit roadmap: the obligation matrix and the open decisions
 
-Written 2026-12-05 (M0). `kimgkit` is a Rust library crate: a read-only, sans-I/O reader for Linux kernel images.
+Written 2026-12-05 (M0). `vmlinuxkit` is a Rust library crate: a read-only, sans-I/O reader for Linux kernel images.
 `PLAN.md` holds the scope, `docs/sources.md` the source spine, and `docs/facts-boot.md`, `docs/facts-kallsyms.md` and
 `docs/facts-tools.md` the layout facts the rows cite. Rows are `Status | Obligation | Anchor | Test`, the grammar
 `projecthub sync` reads for Rust projects; the row id leads the Obligation cell and the milestone closes it. Nothing is

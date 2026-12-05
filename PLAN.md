@@ -1,4 +1,4 @@
-# kimgkit plan
+# vmlinuxkit plan
 
 Written 2026-12-05 at the owner's request. Nothing beyond the scaffold exists. The stack layout and layering rule are in
 `../diskkit/PLAN.md`.
@@ -32,9 +32,11 @@ is the likely authority, not in the corpus today):
 
 ## Name (checked 2026-12-05)
 
-`kimgkit` is free on crates.io, PyPI and npm and in `D:\code`. `linuxkit` is free on the registries but collides with
-Docker's LinuxKit project; `kernelkit` is taken on crates.io; `vmlinuxkit` would mislead because the scope is wider
-than `vmlinux`. Trademarks not checked ("Linux" is not in the name). `publish = false` stays.
+The owner chose `vmlinuxkit` on 2026-12-05 (the working name was `kimgkit`). It was 404 on the crates.io, PyPI and npm
+registries and absent from `D:\code` when chosen. Earlier candidates: `kimgkit` (free), `linuxkit` (collides with Docker's
+LinuxKit project), `kernelkit` (taken on crates.io). The name is narrower than the scope (it also covers bzImage, arm64
+Image, uImage, FIT and UKI), which the owner accepted. Trademarks not checked ("Linux" is not in the name).
+`publish = false` stays. The folder is still `D:\code\kimgkit` until the coordinator moves it.
 
 ## Owner decisions
 

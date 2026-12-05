@@ -1,12 +1,12 @@
 [package]
-name = "kimgkit"
+name = "vmlinuxkit"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Read-only, sans-I/O reader for Linux kernel images: vmlinux, x86 bzImage and its compressed payload, arm64 Image, zImage, uImage and FIT, EFI stub images and unified kernel images"
 license = "Apache-2.0"
 readme = "README.md"
-publish = false # remove once the name is confirmed free: python names.py --crates kimgkit
+publish = false # remove once the name is confirmed free: python names.py --crates vmlinuxkit
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -1,4 +1,4 @@
-# kimgkit sources: the specification spine
+# vmlinuxkit sources: the specification spine
 
 Written 2026-12-05 (M0). **In primarysource** means a ref a `primarysource`, `openspecs`, `w3c` or `fido` tool resolves;
 **in D:\reference** means the text is on disk but no MCP tool serves it; **web-read** means a public page was read for

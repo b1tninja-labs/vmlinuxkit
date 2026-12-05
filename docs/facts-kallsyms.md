@@ -2,7 +2,7 @@
 
 Research facts recorded 2026-12-05 for `ROADMAP.md` anchors. Source files were read at release tags through raw.githubusercontent.com. Nothing here is copied from kernel source or from a third-party tool: structure facts are paraphrased with the file and tag they were read at. Re-verify a value against its source before it becomes a parser constant.
 
-Research notes for `kimgkit`. Source: public Linux tree, read at tags via raw.githubusercontent.com
+Research notes for `vmlinuxkit`. Source: public Linux tree, read at tags via raw.githubusercontent.com
 (files fetched with curl and read directly; tag named on each fact). Nothing copied; structure facts
 paraphrased. Release-of-introduction dates come from `git log` on the path plus a GitHub compare
 bisect over release tags (commit shas given so they can be re-checked). Tags up to v7.4-rc5 exist as of
@@ -298,7 +298,7 @@ byte offset where the signature occurs in the input, runs the matching decompres
 it comment-flags that this does not prove it is vmlinux). On success it prints the ELF and exits 0. Finally it checks
 whether the input itself is an ELF (uncompressed vmlinux or object). Failure prints "Cannot find vmlinux". Note that
 the lz4 and ikconfig variants differ slightly (`lz4 -d -l` legacy flag only in extract-ikconfig).
-Implication for kimgkit: bzImage payload = compressed vmlinux anywhere inside the setup+boot stub; try each decompressor
+Implication for vmlinuxkit: bzImage payload = compressed vmlinux anywhere inside the setup+boot stub; try each decompressor
 at each magic offset, validate with ELF magic. arm64 `Image.gz`/`Image` is a flat image, not ELF (use `ARM\x64` header,
 see 6).
 

@@ -2,5 +2,5 @@
 
 #[test]
 fn public_api_names_the_crate() {
-    assert_eq!(kimgkit::name(), "kimgkit");
+    assert_eq!(vmlinuxkit::name(), "vmlinuxkit");
 }

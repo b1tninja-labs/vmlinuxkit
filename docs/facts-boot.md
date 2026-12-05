@@ -301,7 +301,7 @@ A UKI is a PE/COFF EFI binary (UEFI stub + sections). Sections (canonical order,
 - Addons: *.addon.efi in <uki>.efi.extra.d/ and /loader/addons/; may hold .cmdline .dtb .initrd .ucode; credentials, sysext, confext cpio'd into initrd.
 - .uname meaning: kernel release string; BLS spec does NOT mention .uname.
 - BLS: UKIs (Type #2) live in /EFI/Linux/*.efi; entries built from .osrel (PRETTY_NAME -> title, VERSION_ID -> version) and .cmdline (-> options). Type #1 keys: linux, initrd, options, devicetree, version, uki.
-- Parser note for kimgkit: UKI detection = PE ("MZ" + PE\0\0) with a section named ".linux"; the inner .linux can itself be x86 bzImage (HdrS) or arm64 Image, so recurse; version from .uname else kernel_version string of inner image.
+- Parser note for vmlinuxkit: UKI detection = PE ("MZ" + PE\0\0) with a section named ".linux"; the inner .linux can itself be x86 bzImage (HdrS) or arm64 Image, so recurse; version from .uname else kernel_version string of inner image.
 
 ## 10. Compressed payload signatures (lib/decompress.c, first two bytes tested)
 | Format | Bytes checked | Decompressor |
