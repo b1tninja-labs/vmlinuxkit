@@ -391,3 +391,84 @@ fn cli_notes_amplification() {
     assert!(out.len() < 100_000, "{} bytes of output", out.len());
     assert!(out.contains("warning: notes truncated"), "no mark");
 }
+
+/// Names and strings come from the image: none of them may reach the terminal as a control character.
+#[test]
+fn cli_control_characters_escaped() {
+    let mut uimage = vec![0u8; 64];
+    uimage[..4].copy_from_slice(&0x2705_1956u32.to_be_bytes());
+    let name = b"\x1b[2J\x1b[31mX\nok: \xc2\x9b\x7f";
+    uimage[32..32 + name.len()].copy_from_slice(name);
+
+    // The vmlinux of the other tests, with an escape in a note name and in the build salt.
+    let mut elf = vmlinux_elf();
+    let at = |b: &[u8], w: &[u8]| b.windows(w.len()).position(|x| x == w).unwrap();
+    let gnu = at(&elf, b"GNU\0");
+    elf[gnu] = 0x1b;
+    let salty = at(&elf, b"salty");
+    elf[salty] = 0x1b;
+
+    // An x86 version string.
+    let mut x86 = vec![0u8; 0x2000];
+    x86[0x1f1] = 4;
+    x86[0x1fe..0x200].copy_from_slice(&0xaa55u16.to_le_bytes());
+    x86[0x202..0x206].copy_from_slice(b"HdrS");
+    x86[0x206..0x208].copy_from_slice(&0x020fu16.to_le_bytes());
+    x86[0x20e..0x210].copy_from_slice(&0x400u16.to_le_bytes());
+    x86[0x600..0x607].copy_from_slice(b"6.1\x1b]0;");
+
+    for (name, image) in [("esc.uimage", uimage), ("esc.elf", elf), ("esc.x86", x86)] {
+        let f = scratch(name, &image);
+        for flag in ["--text", "--json"] {
+            let o = run(&[flag, f.to_str().unwrap()]);
+            let out = String::from_utf8(o.stdout).unwrap();
+            let raw: Vec<char> = out
+                .chars()
+                .filter(|&c| c.is_control() && c != '\n')
+                .collect();
+            assert!(raw.is_empty(), "{name} {flag}: {raw:?}");
+            assert!(
+                out.contains("1b") || out.contains("x1b"),
+                "{name} {flag}: {out}"
+            );
+        }
+    }
+    let f = scratch("esc2.uimage", &{
+        let mut u = vec![0u8; 64];
+        u[..4].copy_from_slice(&0x2705_1956u32.to_be_bytes());
+        u[32..35].copy_from_slice(b"a\nb");
+        u
+    });
+    let o = run(&["--text", f.to_str().unwrap()]);
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert!(out.contains(r#"name "a\x0ab""#), "{out}");
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn cli_non_unicode_file_name() {
+    #[cfg(windows)]
+    let name = {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&[b'n'.into(), 0xd800, b'n'.into()])
+    };
+    #[cfg(target_os = "linux")]
+    let name = {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(vec![b'n', 0xff, b'n'])
+    };
+    let dir = scratch("seed", b"").parent().unwrap().to_path_buf();
+    let path = dir.join(name);
+    std::fs::write(&path, arm64()).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_vmlinuxkit"))
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(String::from_utf8(o.stdout).unwrap().contains("arm64-image"));
+}

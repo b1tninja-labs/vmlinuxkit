@@ -4,6 +4,27 @@ use crate::extra::{Extra, hex};
 use std::fmt::Write;
 use vmlinuxkit::{Arch, ArmEra, Endian, Kind, KnownNote, PayloadFormat, Preempt, Report};
 
+/// `s` with every control character written as `\x1b` or `\u{9b}`, so that a name from an image or a file
+/// system cannot move the cursor, change colours or add lines.
+pub fn escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        if !c.is_control() {
+            o.push(c);
+        } else if c.is_ascii() {
+            let _ = write!(o, "\\x{:02x}", u32::from(c));
+        } else {
+            let _ = write!(o, "\\u{{{:x}}}", u32::from(c));
+        }
+    }
+    o
+}
+
+/// Bytes of an image as printable text.
+fn clean(b: &[u8]) -> String {
+    escape(&String::from_utf8_lossy(b))
+}
+
 fn describe(r: &Report<'_>) -> String {
     match r.kind {
         Kind::X86Boot => "x86 Linux kernel boot image (bzImage)".to_string(),
@@ -59,10 +80,7 @@ fn more(o: &mut String, r: &Report<'_>, data: &[u8], extra: &Extra<'_>) {
         let _ = writeln!(o, "  warning: kernel_info: {e}");
     }
     if let Some(pe) = &extra.pe {
-        let names: Vec<String> = pe
-            .sections()
-            .map(|s| String::from_utf8_lossy(s.name()).into_owned())
-            .collect();
+        let names: Vec<String> = pe.sections().map(|s| clean(s.name())).collect();
         let _ = writeln!(
             o,
             "  EFI sections: {} (entry RVA {:#x})",
@@ -106,7 +124,7 @@ fn more(o: &mut String, r: &Report<'_>, data: &[u8], extra: &Extra<'_>) {
         let _ = writeln!(
             o,
             "  zboot: {} kernel, {} bytes at {:#x}",
-            String::from_utf8_lossy(h.compression_name),
+            clean(h.compression_name),
             h.payload_size,
             h.payload_offset
         );
@@ -126,7 +144,7 @@ fn more(o: &mut String, r: &Report<'_>, data: &[u8], extra: &Extra<'_>) {
             u.arch_name().unwrap_or("arch?"),
             u.type_name().unwrap_or("type?"),
             u.comp_name().unwrap_or("comp?"),
-            String::from_utf8_lossy(u.name()),
+            clean(u.name()),
             u.load,
             u.entry,
             u.size,
@@ -155,18 +173,13 @@ fn more(o: &mut String, r: &Report<'_>, data: &[u8], extra: &Extra<'_>) {
                     let detail = match &k {
                         KnownNote::GnuBuildId(b) => format!("build id {}", hex(b, 64)),
                         KnownNote::LinuxBuildSalt(s) => {
-                            format!("build salt \"{}\"", String::from_utf8_lossy(s))
+                            format!("build salt \"{}\"", clean(s))
                         }
                         KnownNote::XenPhys32Entry(a) => format!("PVH entry {a:#x}"),
                         KnownNote::XenPhys32Reloc { .. } => "PVH relocation".to_string(),
                         _ => format!("{} bytes", n.desc.len()),
                     };
-                    let _ = writeln!(
-                        o,
-                        "  note: {} type {:#x}: {detail}",
-                        String::from_utf8_lossy(n.name),
-                        n.kind
-                    );
+                    let _ = writeln!(o, "  note: {} type {:#x}: {detail}", clean(n.name), n.kind);
                 }
                 Err(e) => {
                     let _ = writeln!(o, "  warning: note: {e}");
@@ -178,12 +191,8 @@ fn more(o: &mut String, r: &Report<'_>, data: &[u8], extra: &Extra<'_>) {
         }
     }
     if let Some(b) = &extra.banner {
-        let _ = writeln!(
-            o,
-            "  banner (found by search): {}",
-            String::from_utf8_lossy(b.text)
-        );
-        let _ = writeln!(o, "  release: {}", String::from_utf8_lossy(b.release));
+        let _ = writeln!(o, "  banner (found by search): {}", clean(b.text));
+        let _ = writeln!(o, "  release: {}", clean(b.release));
         if let Some(n) = b.build_number {
             let _ = writeln!(o, "  build number: {n}");
         }
@@ -214,7 +223,7 @@ pub fn render(file: &str, r: &Report<'_>) -> String {
 #[must_use]
 pub fn render_full(file: &str, r: &Report<'_>, data: &[u8]) -> String {
     let extra = Extra::gather(r, data);
-    let mut o = format!("{file}: {}\n", describe(r));
+    let mut o = format!("{}: {}\n", escape(file), describe(r));
     if let Some(a) = r.arch {
         let name = match a {
             Arch::X86 => "x86".to_string(),
@@ -244,7 +253,7 @@ pub fn render_full(file: &str, r: &Report<'_>, data: &[u8]) -> String {
         );
         let _ = writeln!(o, "  setup sectors: {}", x.setup_sects());
         if let Some(v) = x.version_string {
-            let _ = writeln!(o, "  version: {}", String::from_utf8_lossy(v));
+            let _ = writeln!(o, "  version: {}", clean(v));
         }
         if let Some(a) = x.pref_address {
             let _ = writeln!(o, "  preferred load address: {a:#x}");
