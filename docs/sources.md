@@ -610,6 +610,22 @@ Real check: Alpine `7.3.7-virt` x86-64 `vmlinux` and its `System.map`, held outs
 read by a Python `struct` script, GNU readelf 2.47, llvm-readobj, objdump and nm (163722 symbols). `eu-elflint --gnu-ld`
 reports one point, which is true of the input too: `.init.text` is executable inside a segment without `PF_X`.
 
+## Symbol recovery review (2026-12-13)
+
+Read with curl at tags of `torvalds/linux`, to understand only; nothing copied.
+
+| Fact | Path | Tags |
+|---|---|---|
+| `KALLSYMS_ABSOLUTE_PERCPU`, the per-CPU form of the offsets, is `default X86_64 && SMP` | `init/Kconfig` | v4.6, v4.19, v6.1, v6.14 |
+| 64-bit PowerPC is linked at `0xc000000000000000`; 32-bit defaults to `0xc0000000` | `arch/powerpc/Kconfig` | v6.12 |
+| `KSYM_NAME_LEN` is still 512 | `scripts/kallsyms.c` | v7.0, v7.3, master |
+
+What the search concludes from these and from the alignment recorded below, when a raw image has two readings: per-CPU
+offsets outside little-endian 64-bit, a 32-bit absolute table that starts at address 0, and a 64-bit `relative_base`
+with one zero half and twelve or more bytes before the count rank below any other reading. The last two are this
+crate's judgement, not a rule of the kernel. Checked on synthetic images; no real 32-bit or big-endian kernel with
+`CONFIG_KALLSYMS` has been read.
+
 ## kallsyms review fixes (2026-12-13)
 
 Read with curl at tags of `torvalds/linux`, to understand only; nothing copied.

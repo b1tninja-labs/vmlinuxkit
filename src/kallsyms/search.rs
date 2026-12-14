@@ -279,9 +279,9 @@ struct Hypothesis {
 /// The best hypothesis so far.
 #[derive(Clone, Copy)]
 struct Best {
-    /// The name check, then whether the first symbol lies in a raw image placed at the caller's base, then
-    /// whether it is on a page boundary.
-    rank: (u8, bool, bool),
+    /// The name check, then whether a kernel can have written the table (see `unlikely`), then whether the first
+    /// symbol lies in a raw image placed at the caller's base, then whether it is on a page boundary.
+    rank: (u8, bool, bool, bool),
     hypothesis: Hypothesis,
     seqs: SeqsCheck,
     mapping: Mapping,
@@ -536,6 +536,8 @@ impl<'a> Search<'_, 'a> {
             Kallsyms {
                 image: self.image.d,
                 tokens: *self.tokens,
+                #[cfg(feature = "alloc")]
+                base: self.image.base,
                 names: core.names,
                 table: h.table,
                 offsets: TableOffsets {
@@ -767,6 +769,7 @@ impl<'a> Search<'_, 'a> {
                 SeqsCheck::Absent => 1,
                 SeqsCheck::Mismatch => 0,
             },
+            !self.unlikely(core, &h, first),
             at_base,
             aligned,
         );
@@ -792,6 +795,39 @@ impl<'a> Search<'_, 'a> {
             }
         }
         Ok(())
+    }
+
+    /// Readings that pass the rules and no kernel writes: per-CPU offsets anywhere but little-endian 64-bit
+    /// (`KALLSYMS_ABSOLUTE_PERCPU` is x86-64 SMP only), a 32-bit absolute table that starts at address 0 (what
+    /// base-relative offsets look like), and a padded 32-bit `relative_base` read as 64-bit. Of the readings with the
+    /// same name check they rank last; one that stands alone is still reported.
+    fn unlikely(&self, core: &Core, h: &Hypothesis, first: u64) -> bool {
+        let foreign_percpu = h.encoding == AddressEncoding::BaseRelativePercpu
+            && (h.pointer != 8 || self.e != Endian::Little);
+        let from_zero = matches!(
+            h.encoding,
+            AddressEncoding::Absolute | AddressEncoding::Absolute32
+        ) && h.pointer == 4
+            && first == 0;
+        foreign_percpu || from_zero || self.padded_word(core, h)
+    }
+
+    /// Whether an 8-byte `relative_base` is really a 32-bit word and the zero padding after it: up to v4.20 a
+    /// 32-bit kernel pads it to 16 bytes on arm, MIPS and PowerPC, which leaves one half of the wide reading zero
+    /// and twelve bytes before the count. A 64-bit big-endian base whose low half is zero is kept when its high
+    /// half is `PowerPC`'s 0xc0000000, where the bytes do not tell the two apart.
+    fn padded_word(&self, core: &Core, h: &Hypothesis) -> bool {
+        let (Layout::AddressesFirst, 8, Some(at)) = (h.layout, h.pointer, h.base_at) else {
+            return false;
+        };
+        let Some(base) = read_uint(self.image.d, at, self.e, 8) else {
+            return false;
+        };
+        let zero_half = match self.e {
+            Endian::Little => base >> 32 == 0,
+            Endian::Big => base.trailing_zeros() >= 32 && base != 0xc000_0000_0000_0000,
+        };
+        zero_half && core.num_syms - at >= 16
     }
 
     /// Whether two hypotheses give every symbol the same address. A 4 and an 8-byte reading of one table
@@ -901,6 +937,15 @@ impl<'a> Search<'_, 'a> {
         }
         // A table of equal values (zero fill) is no address table.
         if !rose {
+            return Ok(None);
+        }
+        // A 32-bit address does not pass the top of the address space; the last entry is the highest.
+        if h.pointer == 4
+            && matches!(h.table, AddressTable::Base { .. })
+            && h.table
+                .raw(d, self.e, n - 1)
+                .is_none_or(|v| v > u64::from(u32::MAX))
+        {
             return Ok(None);
         }
         Ok(match h.table {

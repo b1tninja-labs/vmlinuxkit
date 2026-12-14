@@ -353,22 +353,17 @@ fn entry<'a>(
     })
 }
 
-/// The file offset and the text of the name of the entry at `at`, whatever its other fields hold.
-fn name_field<'a>(
-    img: &KsymImage<'a>,
-    layout: EntryLayout,
-    at: usize,
-) -> Option<(usize, &'a [u8])> {
+/// The file offset that field `i` of the entry at `at` points at, whatever its other fields hold.
+fn pointed_at(img: &KsymImage<'_>, layout: EntryLayout, at: usize, i: usize) -> Option<usize> {
     let step = layout.size(if img.wide { 64 } else { 32 }) / layout.fields();
-    let off = at.checked_add(step)?;
+    let off = at.checked_add(i * step)?;
     let target = if layout.is_relative() {
         let delta = sign_extend(img.word32(off)?);
         img.vaddr_of(off)?.wrapping_add(delta) & img.mask()
     } else {
         img.pointer(off)?
     };
-    let name_offset = img.offset_of(target)?;
-    Some((name_offset, img.identifier(name_offset)?))
+    img.offset_of(target)
 }
 
 /// The string blocks that hold the known names: where the names of real entries are.
@@ -582,11 +577,11 @@ fn scan(
     Ok(runs)
 }
 
-/// Whether an entry of the chosen tables has `s` as its name or namespace. Each table is sorted by name.
-fn reported(img: &KsymImage<'_>, layout: EntryLayout, chosen: &[Run], s: &[u8]) -> bool {
+/// Whether an entry of the chosen tables has `s` as its name. Each table is sorted by name.
+fn named(img: &KsymImage<'_>, layout: EntryLayout, chosen: &[Run], s: &[u8]) -> bool {
     let size = layout.size(if img.wide { 64 } else { 32 });
     let at = |r: &Run, i: usize| entry(img, layout, r.offset + i * size, &mut 0);
-    let named = chosen.iter().any(|r| {
+    chosen.iter().any(|r| {
         let (mut low, mut high) = (0, r.count);
         while low < high {
             let mid = low + (high - low) / 2;
@@ -598,11 +593,7 @@ fn reported(img: &KsymImage<'_>, layout: EntryLayout, chosen: &[Run], s: &[u8]) 
             }
         }
         false
-    });
-    named
-        || chosen
-            .iter()
-            .any(|r| (0..r.count).any(|i| at(r, i).is_some_and(|e| e.namespace == Some(s))))
+    })
 }
 
 /// Entries left out of the chosen tables: those of other runs naming strings of the same block, and, within
@@ -625,19 +616,38 @@ fn stray_entries(
             .filter(|r| r.block == first.block && !chosen.iter().any(|c| c.offset == r.offset))
     };
     let end = last.offset + last.count * size;
+    // The strings that positions beside the tables name and no entry does.
+    let mut left = [None; 2 * STRAY_WINDOW];
     let beside = (1..=STRAY_WINDOW)
         .filter_map(|k| first.offset.checked_sub(k * size))
         .chain((0..STRAY_WINDOW).filter_map(|k| end.checked_add(k * size)))
-        .filter(|&at| {
-            !others().any(|r| (r.offset..r.offset + r.count * size).contains(&at))
-                && name_field(img, layout, at).is_some_and(|(o, s)| {
-                    blocks.holding(o) == Some(first.block)
-                        && o.checked_sub(1).and_then(|p| img.data.get(p)) == Some(&0)
-                        && !reported(img, layout, chosen, s)
-                })
-        })
-        .count();
-    beside + others().map(|r| r.count).sum::<usize>()
+        .filter(|&at| !others().any(|r| (r.offset..r.offset + r.count * size).contains(&at)))
+        .filter_map(|at| {
+            let o = pointed_at(img, layout, at, 1)?;
+            let s = img.identifier(o)?;
+            (blocks.holding(o) == Some(first.block)
+                && o.checked_sub(1).and_then(|p| img.data.get(p)) == Some(&0)
+                && !named(img, layout, chosen, s))
+            .then_some(o)
+        });
+    for (slot, o) in left.iter_mut().zip(beside) {
+        *slot = Some(o);
+    }
+    // Nor is a namespace a left-out entry. One pass over the tables, comparing where the strings are: every
+    // namespace string is the one some entry points at.
+    if layout.fields() == 3 && left.iter().any(Option::is_some) {
+        for r in chosen {
+            for i in 0..r.count {
+                let namespace = pointed_at(img, layout, r.offset + i * size, 2);
+                for slot in &mut left {
+                    if *slot == namespace {
+                        *slot = None;
+                    }
+                }
+            }
+        }
+    }
+    left.iter().flatten().count() + others().map(|r| r.count).sum::<usize>()
 }
 
 /// The longest run and the runs that touch it, in address order.
