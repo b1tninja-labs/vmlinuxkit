@@ -284,4 +284,18 @@ fn cli_x86_blocks() {
         "{out}"
     );
     assert!(out.contains("EFI handover 64-bit entry: +0x1200"), "{out}");
+
+    // The same image at rest, as a build leaves it: no loader wrote the header, so none is named.
+    b[0x210] = 0;
+    let f = scratch("at-rest.img", &b);
+    let out = String::from_utf8(run(&[f.to_str().unwrap()]).stdout).unwrap();
+    assert!(
+        out.contains(
+            r#""loader":{"type_of_loader":0,"undefined":false,"id":null,"name":null,"version":null}"#
+        ),
+        "{out}"
+    );
+    let out = String::from_utf8(run(&["--text", f.to_str().unwrap()]).stdout).unwrap();
+    assert!(out.contains("boot loader: not set"), "{out}");
+    assert!(!out.contains("LILO"), "{out}");
 }

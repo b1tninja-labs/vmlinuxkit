@@ -365,6 +365,22 @@ fn x86_hdr_loader() {
     let l = parse(&with_loader(0x020f, 0xe0, 0, 0xff)).boot_loader();
     assert_eq!(l.id, Some(0x10f));
 
+    // At rest no boot loader has run: the build leaves 0 (header.S), which is not a statement that LILO loaded it.
+    let l = parse(&with_loader(0x020f, 0x00, 0, 0)).boot_loader();
+    assert!(l.is_unset() && !l.undefined);
+    assert_eq!((l.raw, l.id, l.name, l.version), (0, None, None, None));
+    let l = parse(common::leak(with_loader(0x0201, 0x00, 0, 0))).boot_loader();
+    assert!(l.is_unset());
+    // A loader that wrote a version (in either place) did write the field, so type 0 is LILO again.
+    for (t, ext_ver, version) in [(0x01, 0, 0x1), (0x00, 0x1, 0x10)] {
+        let l = parse(&with_loader(0x020f, t, ext_ver, 0)).boot_loader();
+        assert!(!l.is_unset());
+        assert_eq!(
+            (l.id, l.name, l.version),
+            (Some(0), Some("LILO"), Some(version))
+        );
+    }
+
     // 0xFF is "undefined", with no id and no version.
     let l = parse(&with_loader(0x020f, 0xff, 7, 7)).boot_loader();
     assert!(l.undefined);

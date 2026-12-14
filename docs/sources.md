@@ -354,6 +354,17 @@ read in full, not through a summarising fetcher; read to understand, nothing cop
   kernel, consistent with `facts-kallsyms` section 6), which is why the link base is the lowest *executable* load, here
   `0xffffffff81000000` over `0x1000000`.
 
+## `type_of_loader` in a file at rest (2026-12-13)
+
+`Documentation/arch/x86/boot.rst` at **v6.18** (also read at v6.12 and v7.3):
+<https://raw.githubusercontent.com/torvalds/linux/v6.18/Documentation/arch/x86/boot.rst>. `type_of_loader` is of type
+"write (obligatory)": the boot loader enters it; the id table marks `0x00` as reserved for a loader older than
+protocol 2.00. `arch/x86/boot/header.S` at v6.18 and v7.3
+(<https://raw.githubusercontent.com/torvalds/linux/v6.18/arch/x86/boot/header.S>) emits the byte as 0, which its
+comment calls an ancient boot loader that newer loaders overwrite. So a zero type and zero version in a file say that
+no loader wrote the header, and the reader reports the field as unset. Observed: the Alpine 7.3.7, Tiny Core 6.18.35
+and WSL2 6.6.87.2 `bzImage` files all hold 0, and the command used to name LILO for each.
+
 ## Not read yet
 
 - LoongArch header at a pinned tag; ARM `head.S` zImage magic; arm 32-bit `head.S` (rate limited); legacy uImage multi-file
