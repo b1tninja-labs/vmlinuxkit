@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.0 (2026-12-13)
+
 Changes that alter behaviour since 0.1.0:
 
 - A BE8 ARM `zImage` (little-endian magic, big-endian data): `endian` was `Little` and is now `Big`, `be8` is true,

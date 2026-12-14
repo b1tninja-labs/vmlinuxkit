@@ -4,10 +4,10 @@ Read-only, sans-I/O reader for Linux kernel images. Give it bytes; it tells you 
 does, and where the compressed payload is. It never decompresses, boots, emulates or executes anything, does no I/O,
 uses no `unsafe` and has no dependencies.
 
-Status: **0.1.0 was published on crates.io on 2026-12-05** (`vmlinuxkit` and `vmlinuxkit-cli`). This README describes
-the main branch; `CHANGELOG.md` separates the release from what is not released yet.
+Status: **0.2.0** (`vmlinuxkit` and `vmlinuxkit-cli` on crates.io). `CHANGELOG.md` lists what changed since 0.1.0,
+including changes of behaviour and of the API.
 
-In 0.1.0, `identify` recognises:
+`identify` recognises:
 
 | Input | Reported |
 |---|---|
@@ -20,10 +20,10 @@ In 0.1.0, `identify` recognises:
 | PE/EFI image and unified kernel image (UKI) | machine and PE header offset; a `.linux` section makes it a UKI |
 | `Image.gz`-style compressed wrapper | the compression format |
 
-0.1.0 also reads the FIT tree, UKI sections and addons, the version banner, `vmlinux` program headers and notes, gzip
+It also reads the FIT tree, UKI sections and addons, the version banner, `vmlinux` program headers and notes, gzip
 and Zstandard headers, and offers a decompressor trait that you implement.
 
-On main and not released yet:
+Added in 0.2.0:
 
 - `identify` reports a 32-bit ARM `zImage` and an EFI zboot image; the `LoongArch` header is read.
 - `vmlinux` section headers and symbol table; the arm64 `Image` PE section table.
@@ -38,7 +38,7 @@ On main and not released yet:
   `Vec<u8>`; the crate writes no file. It needs the default `alloc` feature; without it the crate needs no allocator.
 - `init_uts_ns`, the embedded kernel config, a comparison of the version sources, FIT hash checking, and xz, `.lzma` and
   LZ4 headers.
-- The fixes listed under "Unreleased" in `CHANGELOG.md`, some of which change behaviour.
+- The fixes listed under 0.2.0 in `CHANGELOG.md`, some of which change behaviour.
 
 The roadmap (`ROADMAP.md`) lists what is not built or not yet checked against a real input: a rebuild command in the
 command-line tool, and bzip2 and lzo headers among them.
