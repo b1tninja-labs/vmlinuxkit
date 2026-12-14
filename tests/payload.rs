@@ -338,6 +338,17 @@ fn payload_sniff_scan_real() {
         .expect("the header's payload offset is a candidate");
     assert_eq!(hit.format, fmt);
     assert_ne!(hit.header_ok, Some(false));
+    // With the inflated kernel (made outside the crate): the stream at the candidate is the one that holds it.
+    if let Ok(path) = std::env::var("VMLINUXKIT_REAL_VMLINUX") {
+        let vmlinux = std::fs::read(path).unwrap();
+        assert_eq!(
+            validate_payload(&vmlinux).unwrap().class,
+            ImageClass::ElfVmlinux
+        );
+        assert_eq!(fmt, Compression::Gzip, "only a gzip trailer is checked");
+        let member = GzipMember::parse(&data[hit.offset..p.offset + p.length]).unwrap();
+        assert!(member.trailer.verify(&vmlinux));
+    }
     // Not an assertion: how many other places match, which is the false-positive evidence.
     eprintln!(
         "{} candidates, {} with a failed header, capped {}",

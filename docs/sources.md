@@ -550,6 +550,37 @@ Read as files fetched at pinned tags; none is copied into the crate.
   $(build-version-auto))` as one word of an `echo`, then the flags and the timestamp, cut at 64 bytes. A packager's
   `KBUILD_BUILD_VERSION` such as `2-Alpine` therefore follows the `#` unchanged.
 
+## Link base constants (2026-12-13)
+
+For `vmlinux.base`. Read with `curl` from raw.githubusercontent.com at release tags; nothing is copied into the crate.
+
+- **x86** (v6.12 and v6.18): `__START_KERNEL_map` is `0xffffffff80000000` on 64-bit (`asm/page_64_types.h`) and
+  `__PAGE_OFFSET`, that is `CONFIG_PAGE_OFFSET`, on 32-bit (`asm/page_32_types.h`); `arch/x86/Kconfig` defaults
+  `PAGE_OFFSET` to `0xC0000000` (other values with the `VMSPLIT` choices), `PHYSICAL_START` to `0x1000000` and
+  `PHYSICAL_ALIGN` to `0x200000`. `__START_KERNEL` is the map plus `LOAD_PHYSICAL_ADDR` (`asm/page_types.h`).
+  `arch/x86/boot/header.S` writes `pref_address: .quad LOAD_PHYSICAL_ADDR` and sets `XLF_KERNEL_64` in `xloadflags`
+  only under `CONFIG_X86_64`. `arch/x86/kernel/vmlinux.lds.S` places every section `AT(ADDR - LOAD_OFFSET)`, so
+  `p_paddr` is the physical address.
+- **arm64** (`arch/arm64/include/asm/memory.h`): `KIMAGE_VADDR` is `MODULES_END`. With 48-bit addresses and no KASAN
+  the regions below it start at `_PAGE_END(48)`, `0xffff800000000000`: at v5.4, v5.11, v5.15 and v5.16 a 128 MiB BPF
+  region and a 128 MiB module region (`0xffff800010000000`); at v5.17, v5.19, v6.0 to v6.4 the module region alone,
+  128 MiB (`0xffff800008000000`); at v6.5, v6.6, v6.12 and v6.18 it is 2 GiB (`0xffff800080000000`). Other
+  `VA_BITS` values and, before v5.11, KASAN move it. Releases before v5.4 and v5.5 to v5.10 were not read.
+- **arm** (v6.12 and v6.18): the text is linked at `KERNEL_OFFSET + TEXT_OFFSET` (`arch/arm/kernel/vmlinux.lds.S`),
+  `arch/arm/Kconfig` defaults `PAGE_OFFSET` to `0xC0000000`, and `arch/arm/Makefile` has `textofs-y := 0x00008000`
+  with platform overrides.
+
+Real ground truth for the row (kernels outside the repository, ignored test `vmlinux_base_real`):
+
+| Kernel | Routes that agree | Independent record |
+|---|---|---|
+| Alpine 7.3.7 x86-64 | program headers, `bzImage` setup header, `kallsyms` `_text` of the ELF | `System.map`: `_text` is `0xffffffff81000000`, `startup_64` less `phys_startup_64` is the delta |
+| WSL2 6.6.87.2 x86-64 | program headers, setup header, and `_text` searched in the headerless segments | the file's own program headers, absent from the searched bytes |
+| Tiny Core 6.18.35 i386 | program headers and setup header (`0xc0100000` over `0x100000`) | the two records of one build; no `System.map` |
+
+No arm64 or arm kernel has been read: those values rest on the sources above and built images alone. A headerless v7.0
+image stores no base, and the search says nothing for the Alpine one.
+
 ## Not read yet
 
 - Legacy uImage multi-file

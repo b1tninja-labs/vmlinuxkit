@@ -20,6 +20,8 @@ Changes that alter behaviour since 0.1.0:
 
 Added:
 
+- `KernelBase`: the link base and virtual-to-physical delta, from ELF program headers, the x86 setup header or the
+  `_text` of a recovered `kallsyms` table, and `DEFAULT_BASES`. Real kernels checked are x86 only.
 - `vmlinux` section headers and `SHT_SYMTAB` (`Sections`, `SymbolTable`).
 - ARM `zImage` in `identify`, with the MZ EFI variant, header era and BE8/BE32 byte order; the EFI zboot and LoongArch
   headers; the section table and entry of an arm64 `Image` with an EFI stub.

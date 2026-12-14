@@ -8,10 +8,18 @@
 //! never deleted. The ELF images are written by an emitter typed from the gABI figures (4-3 and 5-1 for the
 //! headers, 5-7 for notes), not from the reader.
 
+mod common;
+#[path = "common/kallsyms.rs"]
+#[allow(dead_code)]
+mod emit;
+
+use common::{Bz, put};
+use emit::{Encoding, Order, Spec, build, symbols, symbols_for};
 use vmlinuxkit::{
-    Error, KnownNote, LinkBase, MAX_NAME, MAX_NOTE_NAME, MAX_NOTE_SEGMENTS, MAX_NOTES,
-    MAX_SECTIONS, Note, PT_LOAD, PT_NOTE, SHN_ABS, SHN_XINDEX, SHT_NOBITS, SHT_STRTAB, SHT_SYMTAB,
-    SHT_SYMTAB_SHNDX, Section, Sections, Vmlinux,
+    Arch, BaseMethod, DEFAULT_BASES, Error, Kallsyms, KernelBase, KnownNote, LinkBase, MAX_NAME,
+    MAX_NOTE_NAME, MAX_NOTE_SEGMENTS, MAX_NOTES, MAX_SECTIONS, Note, PT_LOAD, PT_NOTE, SHN_ABS,
+    SHN_XINDEX, SHT_NOBITS, SHT_STRTAB, SHT_SYMTAB, SHT_SYMTAB_SHNDX, Section, Sections, Vmlinux,
+    X86Setup,
 };
 
 struct Phdr {
@@ -544,9 +552,282 @@ fn vmlinux_real() {
     println!("{base:?} entry {:#x} notes {kinds:?}", v.entry());
 }
 
+/// `KernelBase` with the fields a test expects.
+fn parts(b: KernelBase) -> (u64, Option<u64>, u8, BaseMethod, bool) {
+    (b.vaddr, b.paddr, b.bits, b.method, b.assumes_default)
+}
+
+/// A raw (headerless) `kallsyms` image of the layout `encoding`, with `_text` at `text`.
+fn raw_tables(order: Order, encoding: Encoding, pointer: usize, text: u64) -> Vec<u8> {
+    let spec = Spec {
+        order,
+        encoding,
+        seqs: false,
+        pointer,
+        elf: false,
+        base: text,
+        ..Spec::v7()
+    };
+    let mut syms = symbols(300, text, encoding == Encoding::Percpu);
+    for s in &mut syms {
+        s.name.truncate(100);
+    }
+    build(&spec, &syms).image
+}
+
 #[test]
-#[ignore = "vmlinux.base: not built (M4)"]
-fn vmlinux_base() {}
+fn vmlinux_base() {
+    use BaseMethod::{ProgramHeaders, SetupHeader, SymbolText};
+    const TEXT64: u64 = 0xffff_ffff_8100_0000;
+
+    // ELF: the lowest executable PT_LOAD, over its physical address where that differs.
+    let phdrs = [
+        load(0x1000, TEXT64, 0x100_0000, 0x100, 0x100),
+        Phdr {
+            flags: 6,
+            ..load(0x1000, 0, 0x2c0_0000, 0x100, 0x100)
+        },
+    ];
+    let img = elf64(0x100_0000, &phdrs, 56, 0x1100);
+    let b = KernelBase::find(&img).unwrap();
+    assert_eq!(
+        parts(b),
+        (TEXT64, Some(0x100_0000), 64, ProgramHeaders, false)
+    );
+    assert_eq!(b.delta(), Some(0xffff_ffff_8000_0000));
+    // p_paddr equal to p_vaddr (arm64, arm) states no physical address, so no delta.
+    let v = 0xffff_8000_8000_0000;
+    let img = elf64(v, &[load(0x1000, v, v, 0x100, 0x100)], 56, 0x1100);
+    let b = KernelBase::find(&img).unwrap();
+    assert_eq!(parts(b), (v, None, 64, ProgramHeaders, false));
+    assert_eq!(b.delta(), None);
+    // 32-bit, big-endian.
+    let img = elf32_be(
+        0x8000_0400,
+        &[load(0x100, 0x8000_0000, 0, 0x100, 0x100)],
+        0x200,
+    );
+    let b = KernelBase::find(&img).unwrap();
+    assert_eq!(parts(b), (0x8000_0000, Some(0), 32, ProgramHeaders, false));
+    assert_eq!(b.delta(), Some(0x8000_0000));
+
+    // x86 setup header: pref_address over the mapping constant, 64-bit and 32-bit by xloadflags.
+    let bz = |xloadflags: u16, protocol: u16, pref: u64| {
+        let mut img = Bz {
+            protocol,
+            xloadflags,
+            ..Bz::default()
+        }
+        .build();
+        put(&mut img, 0x258, &pref.to_le_bytes());
+        KernelBase::find(&img)
+    };
+    let b = bz(1, 0x020f, 0x100_0000).unwrap();
+    assert_eq!(parts(b), (TEXT64, Some(0x100_0000), 64, SetupHeader, false));
+    assert_eq!(b.delta(), Some(0xffff_ffff_8000_0000));
+    let b = bz(0, 0x020f, 0x10_0000).unwrap();
+    assert_eq!(
+        parts(b),
+        (0xc010_0000, Some(0x10_0000), 32, SetupHeader, true)
+    );
+    assert_eq!(b.delta(), Some(0xc000_0000));
+    // No xloadflags (before 2.12), no pref_address (before 2.10), a zero or an unmappable one: no answer.
+    assert_eq!(bz(1, 0x020b, 0x100_0000), None);
+    assert_eq!(bz(1, 0x0209, 0x100_0000), None);
+    assert_eq!(bz(1, 0x020f, 0), None);
+    assert_eq!(bz(1, 0x020f, 0x4000_0000), None);
+    assert_eq!(bz(1, 0x020f, u64::MAX), None);
+    assert_eq!(
+        bz(1, 0x020f, 0x3fff_f000).unwrap().vaddr,
+        0xffff_ffff_bfff_f000
+    );
+    assert_eq!(bz(0, 0x020f, 0x4000_0000), None);
+    assert_eq!(bz(0, 0x020f, u64::MAX), None);
+    let setup = Bz::default().build();
+    assert_eq!(
+        KernelBase::from_x86_setup(&X86Setup::parse(&setup).unwrap()),
+        KernelBase::find(&setup)
+    );
+
+    // Search: `_text` of a recovered table, in raw images whose tables store addresses.
+    for (order, encoding, pointer, text) in [
+        (Order::AddressesFirst, Encoding::Absolute, 8, TEXT64),
+        (Order::AddressesFirst, Encoding::BaseRelative, 8, TEXT64),
+        (Order::CountFirst, Encoding::Percpu, 8, TEXT64),
+        (Order::CountFirst, Encoding::BaseRelative, 4, 0xc010_8000),
+    ] {
+        let img = raw_tables(order, encoding, pointer, text);
+        let b = KernelBase::find(&img).expect("_text");
+        let bits = if pointer == 8 { 64 } else { 32 };
+        assert_eq!(
+            parts(b),
+            (text, None, bits, SymbolText, false),
+            "{encoding:?}"
+        );
+    }
+    // A v7.0 ELF file: the headers answer, and the table agrees.
+    let spec = Spec::v7();
+    let elf = build(&spec, &symbols_for(&spec)).image;
+    let by_headers = KernelBase::find(&elf).unwrap();
+    assert_eq!(by_headers.method, ProgramHeaders);
+    let by_symbols = KernelBase::from_symbols(&Kallsyms::find(&elf).unwrap()).unwrap();
+    assert_eq!(
+        (by_symbols.method, by_symbols.vaddr),
+        (SymbolText, by_headers.vaddr)
+    );
+
+    // Negative controls. A raw v7.0 image stores no base: its addresses are image offsets, and a base the
+    // caller supplied is not something the image says.
+    let raw = build(
+        &Spec {
+            elf: false,
+            ..Spec::v7()
+        },
+        &symbols_for(&Spec::v7()),
+    )
+    .image;
+    assert!(Kallsyms::find(&raw).is_ok());
+    assert_eq!(KernelBase::find(&raw), None);
+    let k = Kallsyms::find_with_base(&raw, TEXT64).unwrap();
+    assert_eq!(KernelBase::from_symbols(&k), None);
+    // A `_text` off a page boundary is not taken for a text base.
+    let odd = raw_tables(Order::AddressesFirst, Encoding::Absolute, 8, TEXT64 + 0x800);
+    assert!(Kallsyms::find(&odd).is_ok());
+    assert_eq!(KernelBase::find(&odd), None);
+    // Nothing to say: empty, zeros, noise, a bare ELF header, a truncated table, a flipped token index.
+    let mut x = 0x2545_f491_4f6c_dd1d_u64;
+    let noise: Vec<u8> = (0..1 << 16)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x.to_le_bytes()[3]
+        })
+        .collect();
+    let good = raw_tables(Order::AddressesFirst, Encoding::Absolute, 8, TEXT64);
+    for bad in [
+        &[][..],
+        &[0u8; 4096],
+        &noise,
+        &img[..52],
+        &good[..good.len() / 2],
+    ] {
+        assert_eq!(KernelBase::find(bad), None, "{} bytes", bad.len());
+    }
+
+    // The documented defaults, rebuilt from the constants they come from.
+    let got: Vec<_> = DEFAULT_BASES
+        .iter()
+        .map(|d| (d.arch, d.bits, d.vaddr, d.since, d.until))
+        .collect();
+    // arm64: `_PAGE_END(48)` plus the BPF and module regions below the image.
+    let page_end = 0u64.wrapping_sub(1 << 47);
+    let (m128, g2) = (128u64 << 20, 2u64 << 30);
+    assert_eq!(
+        got,
+        [
+            (
+                Arch::X86,
+                64,
+                0xffff_ffff_8000_0000 + 0x100_0000,
+                None,
+                None
+            ),
+            (Arch::X86, 32, 0xc000_0000 + 0x100_0000, None, None),
+            (
+                Arch::Arm64,
+                64,
+                page_end + 2 * m128,
+                Some((5, 4)),
+                Some((5, 16))
+            ),
+            (
+                Arch::Arm64,
+                64,
+                page_end + m128,
+                Some((5, 17)),
+                Some((6, 4))
+            ),
+            (Arch::Arm64, 64, page_end + g2, Some((6, 5)), None),
+            (Arch::Arm, 32, 0xc000_0000 + 0x8000, None, None),
+        ]
+    );
+}
+
+/// The bytes of a `vmlinux` as a flat image: its `PT_LOAD` segments at their physical offsets from the text's.
+fn flatten(v: &Vmlinux<'_>, data: &[u8]) -> Vec<u8> {
+    let base = v.link_base().unwrap().paddr;
+    let mut out = Vec::new();
+    for s in v.load_segments().filter(|s| s.paddr >= base) {
+        let at = usize::try_from(s.paddr - base).unwrap();
+        let bytes = s.data(data).unwrap();
+        if out.len() < at + bytes.len() {
+            out.resize(at + bytes.len(), 0);
+        }
+        out[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+    out
+}
+
+#[test]
+#[ignore = "vmlinux.base real input: set VMLINUXKIT_REAL_VMLINUX, and VMLINUXKIT_REAL_BZIMAGE or VMLINUXKIT_REAL_SYSTEM_MAP"]
+fn vmlinux_base_real() {
+    let var = |n: &str| std::env::var(n).ok();
+    let data =
+        std::fs::read(var("VMLINUXKIT_REAL_VMLINUX").expect("VMLINUXKIT_REAL_VMLINUX")).unwrap();
+    let v = Vmlinux::parse(&data).expect("vmlinux");
+    let base = KernelBase::from_vmlinux(&v).expect("link base");
+    println!("headers: {base:x?} delta {:x?}", base.delta());
+    if let Some(path) = var("VMLINUXKIT_REAL_BZIMAGE") {
+        // The setup header of the bzImage this vmlinux came out of: a second record of the same build.
+        let bz = std::fs::read(path).unwrap();
+        let b = KernelBase::find(&bz).expect("base from the setup header");
+        println!("setup header: {b:x?}");
+        assert_eq!(b.method, BaseMethod::SetupHeader);
+        assert_eq!(
+            (b.vaddr, b.paddr, b.bits),
+            (base.vaddr, base.paddr, base.bits)
+        );
+    }
+    if let Some(path) = var("VMLINUXKIT_REAL_SYSTEM_MAP") {
+        let map = std::fs::read_to_string(path).unwrap();
+        let sym = |name: &str| {
+            map.lines()
+                .find_map(|l| {
+                    let mut f = l.split_whitespace();
+                    let (a, _, n) = (f.next()?, f.next()?, f.next()?);
+                    (n == name).then(|| u64::from_str_radix(a, 16).unwrap())
+                })
+                .unwrap_or_else(|| panic!("{name} in System.map"))
+        };
+        assert_eq!(base.vaddr, sym("_text"));
+        // x86-64: the entry point's virtual and physical symbols give the delta.
+        assert_eq!(
+            base.delta(),
+            Some(sym("startup_64") - sym("phys_startup_64"))
+        );
+    }
+    let flat = flatten(&v, &data);
+    match Kallsyms::find(&data) {
+        Ok(k) => {
+            let b = KernelBase::from_symbols(&k).expect("_text");
+            assert_eq!(b.vaddr, base.vaddr);
+            // Without its headers: the same address from the stored tables (v4.6 to v6.19), or no answer for a
+            // v7.0 image, which stores none.
+            match KernelBase::find(&flat) {
+                Some(b) => {
+                    println!("search, headerless: {b:x?}");
+                    assert_eq!((b.vaddr, b.method), (base.vaddr, BaseMethod::SymbolText));
+                }
+                None => println!("search, headerless: no base stored"),
+            }
+        }
+        Err(e) => {
+            println!("no kallsyms: {e}");
+            assert_eq!(KernelBase::find(&flat), None);
+        }
+    }
+}
 
 // ---- vmlinux.sections ----
 
