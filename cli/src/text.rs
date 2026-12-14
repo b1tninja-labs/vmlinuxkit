@@ -25,7 +25,9 @@ fn describe(r: &Report<'_>) -> String {
 fn more(o: &mut String, r: &Report<'_>, data: &[u8], extra: &Extra<'_>) {
     if let Some(x) = &r.x86 {
         let l = x.boot_loader();
-        if l.undefined {
+        if l.is_unset() {
+            o.push_str("  boot loader: not set (type_of_loader 0)\n");
+        } else if l.undefined {
             o.push_str("  boot loader: undefined (0xff)\n");
         } else {
             let name = l.name.unwrap_or("unassigned");

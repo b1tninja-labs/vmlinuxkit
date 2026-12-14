@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 #![no_std]
 
+mod agree;
 mod arm;
 mod arm64;
 mod bytes;
@@ -12,6 +13,7 @@ mod fdt;
 mod fit;
 mod gzip;
 mod ident;
+mod ikconfig;
 mod kernel_info;
 mod loader;
 mod meta;
@@ -22,12 +24,14 @@ mod riscv;
 mod scan;
 mod uimage;
 mod uki;
+mod uts;
 mod validate;
 mod vmlinux;
 mod x86;
 mod x86_efi;
 mod zstd;
 
+pub use agree::{Agreement, VersionAgreement, version_agreement};
 pub use arm::{AppendedDtb, ArmZImage, arm_inflated_size};
 pub use arm64::{Arm64Header, PageSize};
 pub use bytes::Endian;
@@ -42,6 +46,10 @@ pub use fdt::{
 pub use fit::{Configuration, Configurations, Fit, FitImage, Hash, Hashes, ImageData, Images};
 pub use gzip::{GzipHeader, GzipMember, GzipTrailer};
 pub use ident::{Arch, Kind, Report, identify};
+pub use ikconfig::{
+    ConfigHeading, IkConfig, IkConfigError, MAX_IKCONFIG, MAX_XZ_STREAM, XzStream, XzStreams,
+    config_heading, find_ikconfig, find_xz_streams,
+};
 pub use kernel_info::KernelInfo;
 pub use loader::BootLoader;
 pub use meta::{Banner, Banners, MAX_BANNER, Preempt, find_banner, find_banners};
@@ -58,6 +66,7 @@ pub use uki::{
     Addon, Bls, OsRelease, OsValue, Profile, ProfileMeta, Sbat, SectionKind, Text, Uki, UkiSection,
     UnameCheck, is_addon_file_name, is_uki, profile_selector,
 };
+pub use uts::{UTS_FIELD, UTS_NAME_LEN, UtsName, UtsNames, find_uts_name, find_uts_names};
 pub use validate::{ImageClass, ValidateError, Validated, validate_payload};
 pub use vmlinux::{KnownNote, LinkBase, Note, Notes, PT_LOAD, PT_NOTE, Segment, Vmlinux};
 pub use x86::{LoadFlags, X86Setup, XLoadFlags};

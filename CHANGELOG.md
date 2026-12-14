@@ -18,3 +18,7 @@
   handover and `kernel_info`, the PE section names, the RISC-V, devicetree and uImage headers, and for a `vmlinux` its link
   base, segments, notes and banner.
 - Nothing is published; `publish = false`.
+- M6: `find_uts_name` (`init_uts_ns`), `find_ikconfig` with `IkConfig::text`, `find_xz_streams` (kheaders candidates)
+  and `version_agreement`.
+- Fixed: a `bzImage` at rest (`type_of_loader` 0, no boot loader ran) was reported as loaded by LILO; it is now unset
+  (`BootLoader::is_unset`, `boot loader: not set`, `null` id and name in JSON).

@@ -25,6 +25,15 @@ pub struct BootLoader {
     pub undefined: bool,
 }
 
+impl BootLoader {
+    /// True when no boot loader wrote the field: `type_of_loader` and the version are both zero, which is how
+    /// the build leaves a `bzImage` (`arch/x86/boot/header.S`). There is then no id, name or version.
+    #[must_use]
+    pub const fn is_unset(&self) -> bool {
+        self.raw == 0 && self.id.is_none()
+    }
+}
+
 /// The assigned name of a loader id, from the table in `boot.rst`. Id 6 has no entry, `0x10` is "Reserved".
 const fn loader_name(id: u16) -> Option<&'static str> {
     Some(match id {
@@ -50,7 +59,10 @@ const fn loader_name(id: u16) -> Option<&'static str> {
 
 impl X86Setup<'_> {
     /// Decodes `type_of_loader` (and, from protocol 2.02, `ext_loader_ver` and `ext_loader_type`).
-    #[must_use]
+    ///
+    /// The field is written by the boot loader in the copy of the header it loads; a file at rest holds 0, which
+    /// is reported as unset (see [`BootLoader::is_unset`]) and not as loader type 0, LILO. `boot.rst` reserves
+    /// `0x00` for loaders older than protocol 2.00, which do not write the header at all.
     pub fn boot_loader(&self) -> BootLoader {
         let raw = self.type_of_loader;
         if raw == 0xff {
@@ -62,13 +74,22 @@ impl X86Setup<'_> {
                 undefined: true,
             };
         }
+        let ext_ver = u16::from(self.ext_loader_ver.unwrap_or(0));
+        if raw == 0 && ext_ver == 0 {
+            return BootLoader {
+                raw,
+                id: None,
+                name: None,
+                version: None,
+                undefined: false,
+            };
+        }
         let t = u16::from(raw >> 4);
         let id = if t == 0xe {
             self.ext_loader_type.map(|e| 0x10 + u16::from(e))
         } else {
             Some(t)
         };
-        let ext_ver = u16::from(self.ext_loader_ver.unwrap_or(0));
         BootLoader {
             raw,
             id,

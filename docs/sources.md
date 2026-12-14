@@ -354,6 +354,44 @@ read in full, not through a summarising fetcher; read to understand, nothing cop
   kernel, consistent with `facts-kallsyms` section 6), which is why the link base is the lowest *executable* load, here
   `0xffffffff81000000` over `0x1000000`.
 
+## `type_of_loader` in a file at rest (2026-12-13)
+
+`Documentation/arch/x86/boot.rst` at **v6.18** (also read at v6.12 and v7.3):
+<https://raw.githubusercontent.com/torvalds/linux/v6.18/Documentation/arch/x86/boot.rst>. `type_of_loader` is of type
+"write (obligatory)": the boot loader enters it; the id table marks `0x00` as reserved for a loader older than
+protocol 2.00. `arch/x86/boot/header.S` at v6.18 and v7.3
+(<https://raw.githubusercontent.com/torvalds/linux/v6.18/arch/x86/boot/header.S>) emits the byte as 0, which its
+comment calls an ancient boot loader that newer loaders overwrite. So a zero type and zero version in a file say that
+no loader wrote the header, and the reader reports the field as unset. Observed: the Alpine 7.3.7, Tiny Core 6.18.35
+and WSL2 6.6.87.2 `bzImage` files all hold 0, and the command used to name LILO for each.
+
+## `init_uts_ns`, IKCONFIG and the version strings (2026-12-13)
+
+Read in full with `curl` from `https://raw.githubusercontent.com/torvalds/linux/<tag>/<path>`; to understand, nothing
+copied.
+
+| Path | Tags | What it settles |
+|---|---|---|
+| `include/uapi/linux/utsname.h` | v6.12, v7.3 (identical) | `__NEW_UTS_LEN` 64; `new_utsname` is `sysname`, `nodename`, `release`, `version`, `machine`, `domainname`, each 65 bytes |
+| `include/linux/utsname.h` | v6.12 | `struct uts_namespace` begins with `name` (under `__randomize_layout`, so a RANDSTRUCT build can move it) |
+| `include/linux/uts.h` | v6.12 | `UTS_SYSNAME` "Linux", `UTS_NODENAME` `CONFIG_DEFAULT_HOSTNAME`, `UTS_DOMAINNAME` "(none)" |
+| `init/version-timestamp.c`, `init/version.c` | v6.12, v7.3; `version.c` v5.4, v4.19 | the initialiser of `init_uts_ns`; before the split it is in `version.c` |
+| `arch/x86/boot/version.c` | v6.12 | `kernel_version` is `UTS_RELEASE " (" LINUX_COMPILE_BY "@" LINUX_COMPILE_HOST ") " UTS_VERSION` |
+| `kernel/configs.c` | v4.19, v5.4, v6.12, v7.3 | from v5.4 on (read), `IKCFG_ST`, the incbin of `config_data.gz` and `IKCFG_ED` are consecutive in `.rodata`; v4.19 builds the same bytes as one C array (`kernel/Makefile`, `MAGIC_START`/`MAGIC_END`) |
+| `scripts/kconfig/confdata.c`, `Kconfig` | v6.12 | the heading `#`, `# Automatically generated file; DO NOT EDIT.`, `# Linux/$(ARCH) $(KERNELVERSION) Kernel Configuration` |
+| `kernel/kheaders.c`, `kernel/gen_kheaders.sh` | v5.4, v6.12, v7.3 | the archive is `kheaders_data.tar.xz`, placed with no marker; a tar of the headers |
+
+- **The xz container**: <https://raw.githubusercontent.com/tukaani-project/xz/v5.6.2/doc/xz-file-format.txt>, sections
+  1.2 (multibyte integers), 2.1.1 (stream header), 2.1.2 (stream footer) and 4 (index).
+- **WSL2 ground truth**:
+  <https://raw.githubusercontent.com/microsoft/WSL2-Linux-Kernel/linux-msft-wsl-6.6.87.2/arch/x86/configs/config-wsl>.
+  Its 6531 `CONFIG` lines equal those inflated from the kernel; its heading still says 6.6.87.1, the kernel's says
+  6.6.87.2.
+- **Observed**: Alpine 7.3.7 holds two identical complete `struct new_utsname` and two identical banners, the later of
+  the names at the `System.map` address of `init_uts_ns`. Tiny Core 6.18.35 and WSL2 hold the placeholder (`# SMP ...`)
+  before the final one. The six-byte xz header magic alone occurs once in each of the three `vmlinux` files (no valid
+  stream follows it).
+
 ## Not read yet
 
 - LoongArch header at a pinned tag; ARM `head.S` zImage magic; arm 32-bit `head.S` (rate limited); legacy uImage multi-file

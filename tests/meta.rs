@@ -6,7 +6,12 @@
     clippy::assert_is_empty
 )]
 
-use vmlinuxkit::{Banner, Error, MAX_BANNER, Preempt, find_banner, find_banners};
+use vmlinuxkit::{
+    Agreement, Banner, Compression, DecompressError, Decompressor, Error, IkConfigError,
+    MAX_BANNER, MAX_IKCONFIG, Output, Preempt, UTS_FIELD, UTS_NAME_LEN, XzStream, config_heading,
+    find_banner, find_banners, find_ikconfig, find_uts_name, find_uts_names, find_xz_streams,
+    version_agreement,
+};
 
 /// Writes a banner from the description in `init/version-timestamp.c`: the pieces joined by the literal text
 /// the kernel's string concatenation uses. Independent of the parser.
@@ -271,18 +276,517 @@ fn meta_banner_real() {
     assert_eq!(want, header, "banner against the bzImage header string");
 }
 
-#[test]
-#[ignore = "meta.uts-ns: not built (M6)"]
-fn meta_uts_ns() {}
+/// Writes `struct new_utsname` from `include/uapi/linux/utsname.h`: six arrays of 65 bytes, zero-filled, in the
+/// order sysname, nodename, release, version, machine, domainname.
+fn emit_uts(fields: [&str; 6]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for f in fields {
+        let mut a = [0u8; 65];
+        a[..f.len()].copy_from_slice(f.as_bytes());
+        out.extend_from_slice(&a);
+    }
+    out
+}
+
+const FINAL_UTS: &str = "#1 SMP PREEMPT_DYNAMIC Thu Jun  5 18:30:46 UTC 2025";
+
+fn uts(release: &str, version: &str) -> Vec<u8> {
+    emit_uts(["Linux", "(none)", release, version, "x86_64", "(none)"])
+}
 
 #[test]
-#[ignore = "meta.ikconfig: not built (M6)"]
-fn meta_ikconfig() {}
+fn meta_uts_ns() {
+    let placeholder = uts("6.6.1-t", "# SMP PREEMPT_DYNAMIC ");
+    let real = uts("6.6.1-t", FINAL_UTS);
+    assert_eq!((placeholder.len(), UTS_NAME_LEN, UTS_FIELD), (390, 390, 65));
+
+    // The placeholder, noise, a lone "Linux" string and the final structure, then more noise.
+    let mut img = noise(3000, 11);
+    let at_placeholder = img.len();
+    img.extend_from_slice(&placeholder);
+    img.extend_from_slice(b"Linux\0Linux\0\0\0");
+    img.extend_from_slice(&noise(500, 12));
+    let at_real = img.len();
+    img.extend_from_slice(&real);
+    img.extend_from_slice(&noise(500, 13));
+    let all: Vec<_> = find_uts_names(&img).collect();
+    assert_eq!(all.len(), 2);
+    assert_eq!((all[0].offset, all[1].offset), (at_placeholder, at_real));
+    assert!(!all[0].is_complete() && all[1].is_complete());
+    let u = find_uts_name(&img).expect("uts");
+    assert_eq!(u.offset, at_real);
+    assert_eq!(
+        (u.sysname, u.nodename, u.release),
+        (&b"Linux"[..], &b"(none)"[..], &b"6.6.1-t"[..])
+    );
+    assert_eq!(u.version, FINAL_UTS.as_bytes());
+    assert_eq!((u.machine, u.domainname), (&b"x86_64"[..], &b"(none)"[..]));
+
+    // The later of two complete copies wins, wherever a placeholder sits; only a placeholder is still reported.
+    let twice = [&real[..], &[0u8; 7], &real[..], &placeholder[..]].concat();
+    assert_eq!(find_uts_name(&twice).map(|u| u.offset), Some(390 + 7));
+    assert!(!find_uts_name(&placeholder).expect("uts").is_complete());
+    // An empty nodename, a 64-byte field and a 32-bit machine are all real shapes.
+    let long = "6.".to_string() + &"1".repeat(62);
+    let b = emit_uts(["Linux", "", &long, "#1", "i386", "(none)"]);
+    let u = find_uts_name(&b).expect("uts");
+    assert_eq!((u.nodename.len(), u.release.len(), u.offset), (0, 64, 0));
+
+    // Negative controls.
+    assert!(find_uts_name(&[]).is_none());
+    assert!(find_uts_name(&noise(1 << 16, 14)).is_none());
+    assert!(find_uts_name(&b"Linux\0".repeat(20_000)).is_none());
+    for n in 0..real.len() {
+        assert!(find_uts_name(&real[..n]).is_none(), "truncated to {n}");
+    }
+    for (at, byte, why) in [
+        (0, b'l', "sysname"),
+        (6, 1, "bytes after the sysname NUL"),
+        (70, 0x01, "a control byte in the nodename"),
+        (130, b'v', "a release that starts with no digit"),
+        (195, b'1', "a version with no #"),
+        (260 + 3, b' ', "a blank in the machine"),
+        (325 + 1, b'x', "a domainname that is not (none)"),
+        (130 + 64, b'x', "no NUL in the field"),
+    ] {
+        let mut bad = real.clone();
+        bad[at] = byte;
+        if at == 130 + 64 {
+            bad[130..195].fill(b'1');
+            bad[131] = b'.';
+        }
+        assert!(find_uts_name(&bad).is_none(), "{why}");
+    }
+
+    assert!(
+        find_uts_name(&uts("6", FINAL_UTS)).is_none(),
+        "a release with no dot"
+    );
+
+    // The cross-check against the banner emitted for the same build.
+    let banner = emit("6.6.1-t", "root", "h", "gcc 11", "ld 2", FINAL_UTS);
+    let b = find_banner(&banner).expect("banner");
+    let u = find_uts_name(&real).expect("uts");
+    let got = version_agreement(None, Some(&b), Some(&u), None);
+    assert_eq!(got.banner_uts, Agreement::Agree);
+}
+
+/// A gzip member (RFC 1952) holding `data` in stored DEFLATE blocks (RFC 1951 section 3.2.4).
+fn gzip_stored(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 3];
+    let mut chunks = data.chunks(0x8000).peekable();
+    while let Some(c) = chunks.next() {
+        let len = u16::try_from(c.len()).unwrap();
+        out.push(u8::from(chunks.peek().is_none()));
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(c);
+    }
+    out.extend_from_slice(&crc(data).to_le_bytes());
+    out.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+    out
+}
+
+/// CRC-32 bit by bit (RFC 1952 section 8), not the crate's table.
+fn crc(data: &[u8]) -> u32 {
+    !data.iter().fold(u32::MAX, |mut c, &b| {
+        c ^= u32::from(b);
+        for _ in 0..8 {
+            c = (c >> 1) ^ (0xedb8_8320 & (c & 1).wrapping_neg());
+        }
+        c
+    })
+}
+
+/// Decodes the stored blocks [`gzip_stored`] writes, and nothing else.
+struct Stored;
+
+impl Decompressor for Stored {
+    fn decompress(
+        &mut self,
+        format: Compression,
+        input: &[u8],
+        out: &mut Output<'_>,
+    ) -> Result<(), DecompressError> {
+        if format != Compression::Gzip {
+            return Err(DecompressError::Unsupported);
+        }
+        let mut at = 10;
+        loop {
+            let head = input.get(at..at + 5).ok_or(DecompressError::Corrupt)?;
+            let len = usize::from(u16::from_le_bytes([head[1], head[2]]));
+            out.write(
+                input
+                    .get(at + 5..at + 5 + len)
+                    .ok_or(DecompressError::Corrupt)?,
+            )?;
+            at += 5 + len;
+            if head[0] & 1 != 0 {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// The block `kernel/configs.c` places in `.rodata`.
+fn ikcfg(gz: &[u8]) -> Vec<u8> {
+    [&b"IKCFG_ST"[..], gz, b"IKCFG_ED"].concat()
+}
+
+const CONFIG: &[u8] = b"#\n# Automatically generated file; DO NOT EDIT.\n# Linux/x86 6.6.1 Kernel Configuration\n#\nCONFIG_IKCONFIG=y\n";
 
 #[test]
-#[ignore = "meta.ikheaders: not built (M6)"]
-fn meta_ikheaders() {}
+fn meta_ikconfig() {
+    let gz = gzip_stored(CONFIG);
+    let mut img = noise(2000, 21);
+    img.extend_from_slice(b"IKCFG_ST but no gzip header IKCFG_ED");
+    let at = img.len();
+    img.extend_from_slice(&ikcfg(&gz));
+    img.extend_from_slice(&noise(900, 22));
+
+    let c = find_ikconfig(&img).expect("config");
+    assert_eq!(c.offset, at + 8);
+    assert_eq!(c.data, &gz[..]);
+    assert_eq!(c.header.data_offset, 10);
+    assert_eq!(c.trailer.isize as usize, CONFIG.len());
+    let mut buf = vec![0; 4096];
+    let text = c.text(&mut Stored, &mut buf, 4096).expect("text");
+    assert_eq!(text, CONFIG);
+    let h = config_heading(text).expect("heading");
+    assert_eq!((h.arch, h.version), (&b"x86"[..], &b"6.6.1"[..]));
+
+    // The cap, a damaged trailer and a text that is no configuration are each told apart.
+    assert_eq!(
+        c.text(&mut Stored, &mut buf, 10).err(),
+        Some(IkConfigError::Decompress(DecompressError::Limit))
+    );
+    let mut bad = gz.clone();
+    let n = bad.len();
+    bad[n - 8] ^= 1; // the CRC-32
+    let bad = ikcfg(&bad);
+    let c = find_ikconfig(&bad).expect("range");
+    assert_eq!(
+        c.text(&mut Stored, &mut buf, 4096).err(),
+        Some(IkConfigError::Trailer)
+    );
+    let other = ikcfg(&gzip_stored(b"not a configuration\n"));
+    let c = find_ikconfig(&other).expect("range");
+    assert_eq!(
+        c.text(&mut Stored, &mut buf, 4096).err(),
+        Some(IkConfigError::Heading)
+    );
+    for text in [
+        &b""[..],
+        b"#\n# Automatically generated file; DO NOT EDIT.\n",
+        b"#\n# Automatically generated file; DO NOT EDIT.\n# Linux/x86 Kernel Configuration\n",
+        b"CONFIG_A=y\n",
+    ] {
+        assert_eq!(config_heading(text), None);
+    }
+
+    // Negative controls: not found, truncated and too long are typed, never a wrong range.
+    let block = ikcfg(&gz);
+    for d in [
+        &[][..],
+        &noise(1 << 16, 23),
+        b"IKCFG_ST",
+        b"IKCFG_STIKCFG_ED",
+    ] {
+        assert_eq!(find_ikconfig(d).err(), Some(Error::Missing));
+    }
+    let mut corrupted = block.clone();
+    corrupted[3] = b'X'; // the start marker
+    assert_eq!(find_ikconfig(&corrupted).err(), Some(Error::Missing));
+    for n in 11..block.len() {
+        assert_eq!(
+            find_ikconfig(&block[..n]).err(),
+            Some(Error::Truncated),
+            "truncated to {n}"
+        );
+    }
+    let mut far = block[..block.len() - 8].to_vec();
+    far.resize(MAX_IKCONFIG + 64, 0);
+    far.extend_from_slice(b"IKCFG_ED");
+    assert_eq!(find_ikconfig(&far).err(), Some(Error::Limit));
+    // An end marker inside the header or trailer room is not the end.
+    let early = [&b"IKCFG_ST"[..], &gz[..12], b"IKCFG_ED"].concat();
+    assert!(find_ikconfig(&early).is_err());
+    // Many starts with no end stay bounded.
+    let many = [
+        0x49, 0x4b, 0x43, 0x46, 0x47, 0x5f, 0x53, 0x54, 0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0,
+    ]
+    .repeat(10_000);
+    assert_eq!(find_ikconfig(&many).err(), Some(Error::Truncated));
+}
+
+fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// `printf 'hello kheaders\n' | xz -9` (XZ Utils 5.8.3): CRC64 check, one block.
+const XZ_ONE: &str = "fd377a585a000004e6d6b44604c0130f21011c000000000000000000a769ddfe01000e68656c6c6f206b686561646572730a0000a67d5f050de7e9dc00012f0fd79025a21fb6f37d010000000004595a";
+/// The same with `--check=none`.
+const XZ_NONE: &str = "fd377a585a000000ff12d94104c0130f21011c000000000000000000a769ddfe01000e68656c6c6f206b686561646572730a00000001270fdf1afc6a06729e7a010000000000595a";
+/// `xz -9 -T1 --block-size=32` over 96 bytes: three blocks.
+const XZ_BLOCKS: &str = "fd377a585a000004e6d6b446020021011c00000010cf58cc01001f74686520717569636b2062726f776e20666f78206a756d7073206f7665722074001b9d62cf3dadadf2020021011c00000010cf58cc01001f6865206c617a7920646f672c2074776963653a2074686520717569636b206272004c2fc90d85c63d7e020021011c00000010cf58cc01001f6f776e20666f78206a756d7073206f76657220746865206c617a7920646f670a006a55d3f7118f66df0003382038203820ad65015cb1c467fb020000000004595a";
 
 #[test]
-#[ignore = "meta.version-agree: not built (M6)"]
-fn meta_version_agree() {}
+fn meta_ikheaders() {
+    for stream in [XZ_ONE, XZ_NONE, XZ_BLOCKS].map(unhex) {
+        let mut img = noise(1001, 31);
+        // The magic alone, as the kernel's own xz decompressor holds it, is not a stream.
+        img.extend_from_slice(b"\xfd7zXZ\0YZ");
+        let at = img.len();
+        img.extend_from_slice(&stream);
+        img.extend_from_slice(&noise(300, 32));
+        let got: Vec<_> = find_xz_streams(&img).collect();
+        assert_eq!(
+            got,
+            [XzStream {
+                offset: at,
+                length: stream.len()
+            }]
+        );
+
+        // Truncation, and a flipped byte in the header flags, index or footer: nothing is reported.
+        for n in 0..stream.len() {
+            assert_eq!(find_xz_streams(&stream[..n]).count(), 0, "truncated to {n}");
+        }
+        let n = stream.len();
+        for flip in [0, 7, 8, n - 16, n - 12, n - 8, n - 4, n - 1] {
+            let mut bad = stream.clone();
+            bad[flip] ^= 0x40;
+            assert_eq!(find_xz_streams(&bad).count(), 0, "flipped {flip}");
+        }
+    }
+    // A footer whose flags differ from the header's is refused even when its own CRC-32 is right.
+    let mut other = unhex(XZ_ONE);
+    let n = other.len();
+    other[n - 3] = 0x01;
+    let sum = crc(&other[n - 8..n - 2]);
+    other[n - 12..n - 8].copy_from_slice(&sum.to_le_bytes());
+    assert_eq!(find_xz_streams(&other).count(), 0, "footer flags");
+
+    // Two streams back to back are two ranges. A header whose own footer is gone does not borrow the next one's.
+    let one = unhex(XZ_ONE);
+    let two = [&one[..], &one[..]].concat();
+    let got: Vec<_> = find_xz_streams(&two)
+        .map(|s| (s.offset, s.length))
+        .collect();
+    assert_eq!(got, [(0, one.len()), (one.len(), one.len())]);
+    let torn = [&one[..40], &one[..]].concat();
+    let got: Vec<_> = find_xz_streams(&torn)
+        .map(|s| (s.offset, s.length))
+        .collect();
+    assert_eq!(got, [(40, one.len())]);
+    assert_eq!(find_xz_streams(&[]).count(), 0);
+    assert_eq!(find_xz_streams(&noise(1 << 16, 33)).count(), 0);
+    // Many good headers with no footer are cut off, not followed for ever.
+    assert_eq!(find_xz_streams(&one[..12].repeat(5_000)).count(), 0);
+}
+
+#[test]
+fn meta_version_agree() {
+    // The header string is `<release> (<user>@<host>) <uts_version>` (arch/x86/boot/version.c).
+    let header = format!("6.6.1-t (root@h) {FINAL_UTS}").into_bytes();
+    let line = emit("6.6.1-t", "root", "h", "gcc 11", "ld 2", FINAL_UTS);
+    let banner = find_banner(&line).expect("banner");
+    let bytes = uts("6.6.1-t", FINAL_UTS);
+    let u = find_uts_name(&bytes).expect("uts");
+    let all = version_agreement(Some(&header), Some(&banner), Some(&u), Some(b"6.6.1-t\0"));
+    for a in [
+        all.header_banner,
+        all.header_uts,
+        all.header_uname,
+        all.banner_uts,
+        all.banner_uname,
+        all.uts_uname,
+    ] {
+        assert_eq!(a, Agreement::Agree);
+    }
+    assert!(all.no_disagreement());
+
+    // Each part of the header string that differs is a disagreement with every source that carries that part.
+    let other = |h: &str| {
+        version_agreement(
+            Some(h.as_bytes()),
+            Some(&banner),
+            Some(&u),
+            Some(b"6.6.1-t"),
+        )
+    };
+    let r = other(&format!("6.6.2 (root@h) {FINAL_UTS}"));
+    assert_eq!(
+        (r.header_banner, r.header_uts, r.header_uname),
+        (
+            Agreement::Disagree,
+            Agreement::Disagree,
+            Agreement::Disagree
+        )
+    );
+    assert_eq!(r.banner_uts, Agreement::Agree);
+    assert!(!r.no_disagreement());
+    for h in [
+        format!("6.6.1-t (other@h) {FINAL_UTS}"),
+        format!("6.6.1-t (root@other) {FINAL_UTS}"),
+    ] {
+        let r = other(&h);
+        assert_eq!(
+            (r.header_banner, r.header_uts, r.header_uname),
+            (Agreement::Disagree, Agreement::Agree, Agreement::Agree),
+            "{h}"
+        );
+    }
+    let r = other("6.6.1-t (root@h) #2 SMP");
+    assert_eq!(
+        (r.header_banner, r.header_uts, r.header_uname),
+        (Agreement::Disagree, Agreement::Disagree, Agreement::Agree)
+    );
+    // `.uname` carries the release only, and a release that is a prefix of another is not the same one.
+    let r = version_agreement(Some(&header), Some(&banner), None, Some(b"6.6.1"));
+    assert_eq!(
+        (r.header_uname, r.banner_uname, r.header_banner),
+        (Agreement::Disagree, Agreement::Disagree, Agreement::Agree)
+    );
+    assert_eq!(
+        (r.header_uts, r.uts_uname),
+        (Agreement::Absent, Agreement::Absent)
+    );
+    // A header string with no parenthesised part still gives its release.
+    let r = version_agreement(Some(b"6.6.1-t"), Some(&banner), None, None);
+    assert_eq!(r.header_banner, Agreement::Agree);
+    let none = version_agreement(None, None, None, None);
+    assert_eq!(none.header_banner, Agreement::Absent);
+    assert!(none.no_disagreement());
+}
+
+/// Inflates with a `gzip` program on the path, for the ignored real-input tests only.
+fn gunzip(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut child = std::process::Command::new("gzip")
+        .arg("-dc")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("gzip");
+    let mut stdin = child.stdin.take().unwrap();
+    let owned = data.to_vec();
+    let feed = std::thread::spawn(move || stdin.write_all(&owned));
+    let out = child.wait_with_output().unwrap();
+    feed.join().unwrap().unwrap();
+    assert!(out.status.success());
+    out.stdout
+}
+
+struct Program;
+
+impl Decompressor for Program {
+    fn decompress(
+        &mut self,
+        _: Compression,
+        input: &[u8],
+        out: &mut Output<'_>,
+    ) -> Result<(), DecompressError> {
+        out.write(&gunzip(input))
+    }
+}
+
+/// The virtual address of file offset `at`, from the ELF program headers.
+fn vaddr(vm: &[u8], at: usize) -> u64 {
+    let at = at as u64;
+    vmlinuxkit::Vmlinux::parse(vm)
+        .expect("ELF")
+        .load_segments()
+        .find(|s| at >= s.offset && at - s.offset < s.filesz)
+        .map(|s| s.vaddr + (at - s.offset))
+        .expect("in a load segment")
+}
+
+#[test]
+#[ignore = "meta.uts-ns and meta.version-agree real input: VMLINUXKIT_REAL_VMLINUX and VMLINUXKIT_REAL_BZIMAGE (its bzImage); VMLINUXKIT_REAL_SYSTEM_MAP adds the address check"]
+fn meta_uts_ns_real() {
+    let vm = real("VMLINUXKIT_REAL_VMLINUX");
+    let bz = real("VMLINUXKIT_REAL_BZIMAGE");
+    let header = vmlinuxkit::identify(&bz)
+        .x86
+        .expect("setup header")
+        .version_string
+        .expect("version string");
+    let u = find_uts_name(&vm).expect("init_uts_ns");
+    assert!(u.is_complete());
+    let banner = find_banner(&vm).expect("banner");
+    let got = version_agreement(Some(header), Some(&banner), Some(&u), None);
+    assert_eq!(
+        (got.header_banner, got.header_uts, got.banner_uts),
+        (Agreement::Agree, Agreement::Agree, Agreement::Agree)
+    );
+    if std::env::var_os("VMLINUXKIT_REAL_SYSTEM_MAP").is_some() {
+        let map = String::from_utf8(real("VMLINUXKIT_REAL_SYSTEM_MAP")).unwrap();
+        let want = map
+            .lines()
+            .find_map(|l| {
+                let mut w = l.split(' ');
+                let a = w.next()?;
+                (w.nth(1)? == "init_uts_ns").then(|| u64::from_str_radix(a, 16).unwrap())
+            })
+            .expect("init_uts_ns in System.map");
+        // `struct uts_namespace` starts with the name, so the two addresses are the same.
+        assert_eq!(vaddr(&vm, u.offset), want);
+    }
+}
+
+#[test]
+#[ignore = "meta.ikconfig real input: VMLINUXKIT_REAL_IKCONFIG_VMLINUX (built with CONFIG_IKCONFIG=y) and VMLINUXKIT_REAL_CONFIG (its distribution .config); needs gzip on the path"]
+fn meta_ikconfig_real() {
+    let vm = real("VMLINUXKIT_REAL_IKCONFIG_VMLINUX");
+    let shipped = String::from_utf8(real("VMLINUXKIT_REAL_CONFIG")).unwrap();
+    let c = find_ikconfig(&vm).expect("IKCONFIG");
+    let mut buf = vec![0; 16 << 20];
+    let cap = buf.len();
+    let text = c.text(&mut Program, &mut buf, cap).expect("text");
+    let text = std::str::from_utf8(text).unwrap();
+    let settings = |t: &str| {
+        t.lines()
+            .filter(|l| l.starts_with("CONFIG_") || l.starts_with("# CONFIG_"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert!(settings(text).len() > 100);
+    assert_eq!(settings(text), settings(&shipped));
+}
+
+#[test]
+#[ignore = "meta.ikconfig and meta.ikheaders negative real input: VMLINUXKIT_REAL_NO_IK_VMLINUX (built without CONFIG_IKCONFIG=y and CONFIG_IKHEADERS=y)"]
+fn meta_ik_absent_real() {
+    let vm = real("VMLINUXKIT_REAL_NO_IK_VMLINUX");
+    assert_eq!(find_ikconfig(&vm).err(), Some(Error::Missing));
+    assert_eq!(find_xz_streams(&vm).count(), 0);
+}
+
+#[test]
+#[ignore = "meta.ikheaders real input: VMLINUXKIT_REAL_IKHEADERS (an image or kheaders.ko with CONFIG_IKHEADERS); needs xz on the path"]
+fn meta_ikheaders_real() {
+    use std::io::Write;
+    let d = real("VMLINUXKIT_REAL_IKHEADERS");
+    let tars = find_xz_streams(&d).filter(|s| {
+        let mut child = std::process::Command::new("xz")
+            .arg("-dc")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("xz");
+        let mut stdin = child.stdin.take().unwrap();
+        let owned = d[s.offset..s.offset + s.length].to_vec();
+        let feed = std::thread::spawn(move || stdin.write_all(&owned));
+        let out = child.wait_with_output().unwrap();
+        feed.join().unwrap().unwrap();
+        // A tar holding the headers the build packs.
+        out.status.success()
+            && out.stdout.get(257..262) == Some(b"ustar")
+            && out.stdout.windows(14).any(|w| w == b"include/linux/")
+    });
+    assert_eq!(tars.count(), 1);
+}
