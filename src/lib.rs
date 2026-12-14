@@ -81,8 +81,8 @@ pub use pe_image::{CompatEntries, CompatEntry, PeImage, PeSection};
 pub use riscv::RiscvHeader;
 pub use scan::{Candidate, MAX_CANDIDATES, PayloadScan};
 pub use sections::{
-    MAX_NAME, MAX_SECTIONS, SHN_ABS, SHN_LORESERVE, SHN_UNDEF, SHN_XINDEX, SHT_NOBITS, SHT_NULL,
-    SHT_STRTAB, SHT_SYMTAB, SHT_SYMTAB_SHNDX, Section, Sections, Symbol, SymbolTable,
+    ElfSymbol, MAX_NAME, MAX_SECTIONS, SHN_ABS, SHN_LORESERVE, SHN_UNDEF, SHN_XINDEX, SHT_NOBITS,
+    SHT_NULL, SHT_STRTAB, SHT_SYMTAB, SHT_SYMTAB_SHNDX, Section, Sections, SymbolTable,
 };
 pub use uimage::{
     UIMAGE_HEADER_LEN, UIMAGE_MAGIC, UIMAGE_NAME_LEN, UImageHeader, uimage_arch_name,

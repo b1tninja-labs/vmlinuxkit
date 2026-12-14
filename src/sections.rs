@@ -328,7 +328,7 @@ impl<'a> Sections<'a> {
 
 /// One symbol table entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Symbol {
+pub struct ElfSymbol {
     /// `st_name`, an offset into the symbol string table.
     pub name_offset: u32,
     /// `st_value`: in an executable, the virtual address.
@@ -343,7 +343,7 @@ pub struct Symbol {
     pub shndx: u16,
 }
 
-impl Symbol {
+impl ElfSymbol {
     /// The binding (`ELF_ST_BIND`): 0 local, 1 global, 2 weak.
     #[must_use]
     pub const fn binding(&self) -> u8 {
@@ -396,14 +396,14 @@ impl<'a> SymbolTable<'a> {
 
     /// The `index`th symbol, or `None` past the table.
     #[must_use]
-    pub fn get(&self, index: usize) -> Option<Symbol> {
+    pub fn get(&self, index: usize) -> Option<ElfSymbol> {
         if index >= self.len() {
             return None;
         }
         let d = self.data.get(index * self.entry_size..)?;
         let e = self.endian;
         if self.bits == 64 {
-            Some(Symbol {
+            Some(ElfSymbol {
                 name_offset: u32_e(d, 0, e).ok()?,
                 info: u8_at(d, 4).ok()?,
                 other: u8_at(d, 5).ok()?,
@@ -412,7 +412,7 @@ impl<'a> SymbolTable<'a> {
                 size: u64_e(d, 16, e).ok()?,
             })
         } else {
-            Some(Symbol {
+            Some(ElfSymbol {
                 name_offset: u32_e(d, 0, e).ok()?,
                 value: u64::from(u32_e(d, 4, e).ok()?),
                 size: u64::from(u32_e(d, 8, e).ok()?),
@@ -424,7 +424,7 @@ impl<'a> SymbolTable<'a> {
     }
 
     /// Every symbol in table order.
-    pub fn iter(&self) -> impl Iterator<Item = Symbol> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = ElfSymbol> + '_ {
         (0..self.len()).filter_map(|i| self.get(i))
     }
 
@@ -434,7 +434,7 @@ impl<'a> SymbolTable<'a> {
     ///
     /// [`Error::OutOfRange`] for an offset outside the string table, [`Error::Malformed`] when the name is not
     /// terminated, [`Error::Limit`] for a name longer than [`MAX_NAME`].
-    pub fn name(&self, s: &Symbol) -> Result<&'a [u8], Error> {
+    pub fn name(&self, s: &ElfSymbol) -> Result<&'a [u8], Error> {
         string_at(self.strings, s.name_offset)
     }
 
