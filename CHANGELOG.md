@@ -24,6 +24,9 @@
   raw image (every layout from before v4.6 to v7.x, both byte orders, 32 and 64-bit) and report the evidence; symbols
   are decoded lazily with no allocation. Checked against `System.map` on a 7.3 x86-64 kernel; older layouts on synthetic
   images only, and their rows stay open.
+
+- Frame headers without decompression: xz Stream Header and Footer (`XzStream`), the `.lzma` header (`LzmaHeader`), the
+  LZ4 frame descriptor (`Lz4FrameHeader`) and the LZ4 legacy block chain (`Lz4LegacyBlocks`). bzip2 and lzo are not read.
 - Nothing is published; `publish = false`.
 - M6: `find_uts_name` (`init_uts_ns`), `find_ikconfig` with `IkConfig::text`, `find_xz_streams` (kheaders candidates)
   and `version_agreement`.

@@ -19,6 +19,8 @@ mod kernel_info;
 mod ksymtab;
 mod loader;
 mod loongarch;
+mod lz4;
+mod lzma;
 mod meta;
 mod payload;
 mod pe;
@@ -33,6 +35,7 @@ mod validate;
 mod vmlinux;
 mod x86;
 mod x86_efi;
+mod xz;
 mod zboot;
 mod zstd;
 
@@ -55,7 +58,7 @@ pub use fit::{
 pub use gzip::{GzipHeader, GzipMember, GzipTrailer};
 pub use ident::{Arch, Kind, Report, identify};
 pub use ikconfig::{
-    ConfigHeading, IkConfig, IkConfigError, MAX_IKCONFIG, MAX_XZ_STREAM, XzStream, XzStreams,
+    ConfigHeading, IkConfig, IkConfigError, MAX_IKCONFIG, MAX_XZ_STREAM, XzRange, XzRanges,
     config_heading, find_ikconfig, find_xz_streams,
 };
 pub use kallsyms::{
@@ -69,6 +72,8 @@ pub use ksymtab::{
 };
 pub use loader::BootLoader;
 pub use loongarch::LoongArchHeader;
+pub use lz4::{Lz4FrameHeader, Lz4LegacyBlock, Lz4LegacyBlocks};
+pub use lzma::LzmaHeader;
 pub use meta::{Banner, Banners, MAX_BANNER, Preempt, find_banner, find_banners};
 pub use payload::{Compression, Payload, PayloadFormat, sniff_payload, sniff_wrapper};
 pub use pe::PeHeader;
@@ -92,6 +97,7 @@ pub use validate::{ImageClass, ValidateError, Validated, validate_payload};
 pub use vmlinux::{KnownNote, LinkBase, Note, Notes, PT_LOAD, PT_NOTE, Segment, Vmlinux};
 pub use x86::{LoadFlags, X86Setup, XLoadFlags};
 pub use x86_efi::EfiHandover;
+pub use xz::{XzCheck, XzStream, XzStreamFooter, XzStreamHeader};
 pub use zboot::ZbootHeader;
 pub use zstd::{ZSTD_MAGIC, ZstdFrameHeader};
 

@@ -187,7 +187,7 @@ const MAX_XZ_FOOTERS: usize = 16;
 
 /// The byte range of one complete xz stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct XzStream {
+pub struct XzRange {
     /// Offset of the stream header in the slice that was searched.
     pub offset: usize,
     /// Length from the header magic to the footer magic, both included.
@@ -285,16 +285,16 @@ fn stream_length(d: &[u8], flags: &[u8]) -> Option<usize> {
 
 /// Every complete xz stream in an image: see [`find_xz_streams`].
 #[derive(Debug, Clone)]
-pub struct XzStreams<'a> {
+pub struct XzRanges<'a> {
     data: &'a [u8],
     pos: usize,
     starts: usize,
 }
 
-impl Iterator for XzStreams<'_> {
-    type Item = XzStream;
+impl Iterator for XzRanges<'_> {
+    type Item = XzRange;
 
-    fn next(&mut self) -> Option<XzStream> {
+    fn next(&mut self) -> Option<XzRange> {
         while self.starts < MAX_XZ_STARTS {
             let at = self.pos + find(self.data.get(self.pos..)?, XZ_MAGIC)?;
             self.pos = at + 1;
@@ -313,7 +313,7 @@ impl Iterator for XzStreams<'_> {
             let window = tail.get(..tail.len().min(MAX_XZ_STREAM)).unwrap_or(tail);
             if let Some(length) = stream_length(window, flags) {
                 self.pos = at + length;
-                return Some(XzStream { offset: at, length });
+                return Some(XzRange { offset: at, length });
             }
         }
         None
@@ -327,8 +327,8 @@ impl Iterator for XzStreams<'_> {
 /// result is a candidate: a built-in initramfs or firmware can be xz too, and only the inflated tar tells them
 /// apart. At most 32 well-formed headers are followed, each for at most [`MAX_XZ_STREAM`] bytes.
 #[must_use]
-pub fn find_xz_streams(d: &[u8]) -> XzStreams<'_> {
-    XzStreams {
+pub fn find_xz_streams(d: &[u8]) -> XzRanges<'_> {
+    XzRanges {
         data: d,
         pos: 0,
         starts: 0,

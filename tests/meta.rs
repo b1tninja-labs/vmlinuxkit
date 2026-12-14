@@ -8,7 +8,7 @@
 
 use vmlinuxkit::{
     Agreement, Banner, Compression, DecompressError, Decompressor, Error, IkConfigError,
-    MAX_BANNER, MAX_IKCONFIG, Output, Preempt, UTS_FIELD, UTS_NAME_LEN, XzStream, config_heading,
+    MAX_BANNER, MAX_IKCONFIG, Output, Preempt, UTS_FIELD, UTS_NAME_LEN, XzRange, config_heading,
     find_banner, find_banners, find_ikconfig, find_uts_name, find_uts_names, find_xz_streams,
     version_agreement,
 };
@@ -545,7 +545,7 @@ fn meta_ikheaders() {
         let got: Vec<_> = find_xz_streams(&img).collect();
         assert_eq!(
             got,
-            [XzStream {
+            [XzRange {
                 offset: at,
                 length: stream.len()
             }]
