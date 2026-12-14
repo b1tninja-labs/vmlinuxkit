@@ -3,8 +3,8 @@
 //! budget proportional to the image size.
 
 use super::{
-    AddressEncoding, AddressTable, Evidence, Kallsyms, KallsymsError, Layout, MAX_SYMBOLS, Mapping,
-    Names, SeqsCheck, TableOffsets, Tokens, record, signed,
+    AddressEncoding, AddressTable, Evidence, Kallsyms, KallsymsError, Layout, MAX_SYMBOLS,
+    MIN_SYMBOLS, Mapping, Names, SeqsCheck, TableOffsets, Tokens, record, signed,
 };
 use crate::Endian;
 use crate::bytes::{u16_e, u32_e, u64_e};
@@ -16,12 +16,18 @@ const BUDGET_PER_BYTE: u64 = 64;
 const BUDGET_FLOOR: u64 = 1 << 24;
 /// Token index candidates that reach the token table check before the search gives up.
 const MAX_CANDIDATES: u32 = 4096;
-/// The longest expansion of one token: the longest symbol name (`KSYM_NAME_LEN`).
-const MAX_TOKEN: usize = 512;
-/// The most alignment padding between two tables (`.align 4` is 16 bytes on 32-bit ARM).
-const MAX_PAD: usize = 15;
+/// The most characters of one symbol, its type letter included: the generator refuses a name of
+/// `KSYM_NAME_LEN` (128 to v6.0, 512 from v6.1) or more. It bounds a token's expansion, a record's token
+/// count and a record's expansion.
+const MAX_EXPANDED: usize = 512;
+/// The most alignment padding between two tables. Up to v4.20 the generator writes `.align 8` on 64-bit
+/// and `.align 4` on 32-bit, which GNU as reads as a power of two on arm, arm64, PowerPC, MIPS and RISC-V:
+/// 256 and 16 bytes.
+const MAX_PAD: usize = 255;
+/// The table alignments tried, in bytes.
+const ALIGNMENTS: [usize; 4] = [4, 8, 16, 256];
 /// The bytes that 256 names records can span at most, used to bound the step between two markers.
-const MAX_BLOCK_LEN: usize = 256 * (512 + 2);
+const MAX_BLOCK_LEN: usize = 256 * (MAX_EXPANDED + 2);
 const MAX_BLOCK: u64 = MAX_BLOCK_LEN as u64;
 const MIN_BLOCK: u64 = 256 * 2;
 
@@ -173,7 +179,7 @@ fn token_table<'a>(
     let Some(mut at) = index_at.checked_sub(last + 1).map(|x| x / 4 * 4) else {
         return Ok(None);
     };
-    let low = index_at.saturating_sub(last + 1 + MAX_TOKEN + MAX_PAD);
+    let low = index_at.saturating_sub(last + 1 + MAX_EXPANDED + MAX_PAD);
     loop {
         budget.spend(1)?;
         if let Some(tokens) = check_table(d, at, index_at, start, budget)? {
@@ -212,7 +218,7 @@ fn check_strings<'a>(table: &'a [u8], start: &[u16; 256]) -> Option<Tokens<'a>> 
     }
     let last = usize::from(start[255]);
     let tail = table.get(last..)?;
-    let n = tail.iter().take(MAX_TOKEN + 1).position(|&b| b == 0)?;
+    let n = tail.iter().take(MAX_EXPANDED + 1).position(|&b| b == 0)?;
     len[255] = u16::try_from(n).ok()?;
     let end = last + n + 1;
     if table.len() - end > MAX_PAD || !zeros(table, end, table.len()) {
@@ -222,7 +228,7 @@ fn check_strings<'a>(table: &'a [u8], start: &[u16; 256]) -> Option<Tokens<'a>> 
     for code in 0..256 {
         let from = usize::from(start[code]);
         let s = table.get(from..from + usize::from(len[code]))?;
-        if s.len() > MAX_TOKEN || !s.iter().all(u8::is_ascii_graphic) {
+        if s.len() > MAX_EXPANDED || !s.iter().all(u8::is_ascii_graphic) {
             return None;
         }
         // A code that stands for one character stands for itself.
@@ -270,13 +276,24 @@ struct Hypothesis {
     seqs: Option<usize>,
 }
 
-/// The best hypothesis so far, ranked by the name check, then page alignment of the first symbol.
+/// The best hypothesis so far.
 #[derive(Clone, Copy)]
 struct Best {
-    rank: (u8, bool),
+    /// The name check, then whether the first symbol lies in a raw image placed at the caller's base, then
+    /// whether it is on a page boundary.
+    rank: (u8, bool, bool),
     hypothesis: Hypothesis,
     seqs: SeqsCheck,
     mapping: Mapping,
+    /// Another hypothesis of the same rank decodes other addresses.
+    tied: bool,
+}
+
+/// Whether a symbol count can belong to `markers` markers, one for every 256 symbols.
+fn plausible_count(count: u64, markers: usize) -> bool {
+    let markers = markers as u64;
+    (256 * (markers - 1) + 1..=256 * markers).contains(&count)
+        && (u64::from(MIN_SYMBOLS)..=u64::from(MAX_SYMBOLS)).contains(&count)
 }
 
 impl<'a> Search<'_, 'a> {
@@ -357,15 +374,13 @@ impl<'a> Search<'_, 'a> {
                 continue;
             };
             let names_min = at.saturating_sub(last + MAX_BLOCK_LEN + MAX_PAD);
-            let lo_count = 256 * (markers - 1) as u64 + 1;
-            let hi_count = 256 * markers as u64;
             let Some(mut p) = names_max.checked_sub(w).map(|x| x / 4 * 4) else {
                 continue;
             };
             loop {
                 budget.spend(1)?;
                 if let Some(count) = read_uint(d, p, self.e, width) {
-                    if (lo_count..=hi_count).contains(&count) && count <= u64::from(MAX_SYMBOLS) {
+                    if plausible_count(count, markers) {
                         let Ok(count) = u32::try_from(count) else {
                             break;
                         };
@@ -401,7 +416,7 @@ impl<'a> Search<'_, 'a> {
         let d = self.image.d;
         let after = num_syms + usize::from(width);
         let mut tried = 0;
-        for a in [4, 8, 16] {
+        for a in ALIGNMENTS {
             let start = align_up(after, a);
             if start == tried || !zeros(d, after, start) {
                 continue;
@@ -469,9 +484,11 @@ impl<'a> Search<'_, 'a> {
                 return Ok(false);
             };
             let from = at + prefix;
-            if len == 0 || from + len > names.markers {
+            // Every token is at least one character, so more tokens than characters allowed is too long.
+            if len == 0 || len > MAX_EXPANDED || from + len > names.markers {
                 return Ok(false);
             }
+            budget.spend(len as u64)?;
             let codes = &d[from..from + len];
             let first = t.get(codes[0]);
             // A type letter (or `?`), then at least one more character.
@@ -480,6 +497,7 @@ impl<'a> Search<'_, 'a> {
                 .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'?')
                 || (first.len() < 2 && len < 2)
                 || codes.iter().any(|&c| t.len[usize::from(c)] == 0)
+                || t.expanded_len(codes) > MAX_EXPANDED
             {
                 return Ok(false);
             }
@@ -504,6 +522,11 @@ impl<'a> Search<'_, 'a> {
                 self.count_first(core, pointer, budget, &mut best, &mut passed)?;
             }
             self.addresses_first(core, pointer, budget, &mut best, &mut passed)?;
+        }
+        if best.is_some_and(|b| b.tied) {
+            return Err(KallsymsError::Ambiguous {
+                symbols: core.names.count,
+            });
         }
         Ok(best.map(|b| {
             let h = b.hypothesis;
@@ -634,7 +657,7 @@ impl<'a> Search<'_, 'a> {
         let p = usize::from(pointer);
         let end = core.num_syms;
         let mut tried = 0;
-        for a in [p, 16] {
+        for a in [p, 16, 256] {
             let Some(last) = end.checked_sub(p).map(|x| x / a * a) else {
                 continue;
             };
@@ -704,9 +727,15 @@ impl<'a> Search<'_, 'a> {
         best: &mut Option<Best>,
         passed: &mut u32,
     ) -> Result<(), KallsymsError> {
-        if !self.rule(core, &h, budget)? {
+        let Some(kernel) = self.rule(core, &h, budget)? else {
             return Ok(());
-        }
+        };
+        // The first symbol of the kernel mapping (per-CPU symbols are not in it) must be somewhere an ELF
+        // image loads; a raw image cannot say.
+        let address = h.table.address(self.image.d, self.e, kernel, h.pointer);
+        let Some(first) = address.filter(|&x| self.image.loaded(x)) else {
+            return Ok(());
+        };
         let seqs = match h.seqs {
             None => SeqsCheck::Absent,
             Some(at) => {
@@ -719,65 +748,98 @@ impl<'a> Search<'_, 'a> {
                 }
             }
         };
-        let first = h.table.address(self.image.d, self.e, 0, h.pointer);
-        let aligned = first.is_some_and(|x| x.trailing_zeros() >= 12);
+        let aligned = first != 0 && first.trailing_zeros() >= 12;
         // A table that follows the token index shares its position with seqs_of_names. Without the name
-        // check, only a first symbol on a page boundary (inside a load segment, for an ELF image) still
-        // tells a table from bytes that happen to rise.
-        if seqs == SeqsCheck::Mismatch
-            && h.layout == Layout::CountFirst
-            && !(aligned && first.is_some_and(|x| self.image.loaded(x)))
-        {
+        // check, only a first symbol on a page boundary still tells a table from bytes that happen to rise.
+        if seqs == SeqsCheck::Mismatch && h.layout == Layout::CountFirst && !aligned {
             return Ok(());
         }
         *passed += 1;
+        let at_base = self.image.elf.is_none()
+            && self.image.base.is_some_and(|b| {
+                first
+                    .checked_sub(b)
+                    .is_some_and(|off| off < self.image.d.len() as u64)
+            });
         let rank = (
             match seqs {
                 SeqsCheck::Verified => 2,
                 SeqsCheck::Absent => 1,
                 SeqsCheck::Mismatch => 0,
             },
+            at_base,
             aligned,
         );
-        if best.as_ref().is_none_or(|b| rank > b.rank) {
-            let mapping = match h.table {
-                AddressTable::Place { at, .. } => self.image.delta(at).1,
-                _ => Mapping::Stored,
-            };
-            *best = Some(Best {
-                rank,
-                hypothesis: h,
-                seqs,
-                mapping,
-            });
+        match best {
+            Some(b) if rank < b.rank => {}
+            Some(b) if rank == b.rank => {
+                if !b.tied {
+                    b.tied = !self.same_addresses(core, &b.hypothesis, &h, budget)?;
+                }
+            }
+            _ => {
+                let mapping = match h.table {
+                    AddressTable::Place { at, .. } => self.image.delta(at).1,
+                    _ => Mapping::Stored,
+                };
+                *best = Some(Best {
+                    rank,
+                    hypothesis: h,
+                    seqs,
+                    mapping,
+                    tied: false,
+                });
+            }
         }
         Ok(())
     }
 
+    /// Whether two hypotheses give every symbol the same address. A 4 and an 8-byte reading of one table
+    /// are compared in their low 32 bits.
+    fn same_addresses(
+        &self,
+        core: &Core,
+        a: &Hypothesis,
+        b: &Hypothesis,
+        budget: &mut Budget,
+    ) -> Result<bool, KallsymsError> {
+        let mask = if a.pointer == 4 || b.pointer == 4 {
+            u64::from(u32::MAX)
+        } else {
+            u64::MAX
+        };
+        budget.spend(u64::from(core.names.count))?;
+        Ok((0..core.names.count).all(|i| {
+            let of = |h: &Hypothesis| h.table.address(self.image.d, self.e, i, h.pointer);
+            of(a).map(|x| x & mask) == of(b).map(|x| x & mask)
+        }))
+    }
+
     /// The rule of the encoding: the decoded addresses never go down (the table is in address order).
+    /// `Some` is the index of the first symbol of the kernel mapping.
     fn rule(
         &self,
         core: &Core,
         h: &Hypothesis,
         budget: &mut Budget,
-    ) -> Result<bool, KallsymsError> {
+    ) -> Result<Option<u32>, KallsymsError> {
         let d = self.image.d;
         let n = core.names.count;
         if let Some(base_at) = h.base_at {
             // A relative base is an address in the kernel mapping, never a small number.
             if read_uint(d, base_at, self.e, h.pointer).is_none_or(|b| b < 0x1000) {
-                return Ok(false);
+                return Ok(None);
             }
         }
         let mut prev = 0u64;
         let mut rose = false;
-        let mut negative = false;
+        let mut negative = None;
         // Place-relative entries that are all alike (zero fill) would still decode in rising order.
         if let AddressTable::Place { at, .. } = h.table {
             let entry = |i: u32| u32_e(d, at + 4 * i as usize, self.e).ok();
             budget.spend(u64::from(n))?;
             if n > 1 && (1..n).all(|i| entry(i) == entry(0)) {
-                return Ok(false);
+                return Ok(None);
             }
         }
         for i in 0..n {
@@ -787,11 +849,11 @@ impl<'a> Search<'_, 'a> {
                     at, percpu: false, ..
                 } => {
                     let Ok(v) = u32_e(d, at + 4 * i as usize, self.e) else {
-                        return Ok(false);
+                        return Ok(None);
                     };
                     // relative_base is the address of the first symbol.
                     if i == 0 && v != 0 {
-                        return Ok(false);
+                        return Ok(None);
                     }
                     u64::from(v)
                 }
@@ -799,46 +861,53 @@ impl<'a> Search<'_, 'a> {
                     at, percpu: true, ..
                 } => {
                     let Ok(v) = u32_e(d, at + 4 * i as usize, self.e) else {
-                        return Ok(false);
+                        return Ok(None);
                     };
                     if signed(v) < 0 {
                         // The first relative symbol is at the base itself, stored as -1.
-                        if !negative && v != u32::MAX {
-                            return Ok(false);
-                        }
-                        if !negative {
-                            negative = true;
+                        if negative.is_none() {
+                            if v != u32::MAX {
+                                return Ok(None);
+                            }
+                            negative = Some(i);
                             prev = 0;
                         }
                         u64::from(signed(v).unsigned_abs())
-                    } else if negative {
-                        return Ok(false);
+                    } else if negative.is_some() {
+                        return Ok(None);
                     } else {
                         u64::from(v)
                     }
                 }
                 AddressTable::Place { .. } => {
                     let Some(v) = h.table.raw(d, self.e, i) else {
-                        return Ok(false);
+                        return Ok(None);
                     };
                     // Compare as signed: a symbol may lie before the start of a raw image.
                     v.wrapping_add(1 << 63)
                 }
                 _ => {
                     let Some(v) = h.table.raw(d, self.e, i) else {
-                        return Ok(false);
+                        return Ok(None);
                     };
                     v
                 }
             };
             if i > 0 && v < prev {
-                return Ok(false);
+                return Ok(None);
             }
             rose |= i > 0 && v > prev;
             prev = v;
         }
         // A table of equal values (zero fill) is no address table.
-        Ok(rose || n == 1)
+        if !rose {
+            return Ok(None);
+        }
+        Ok(match h.table {
+            // A per-CPU table with no negative entry has no kernel symbol: it is some other table.
+            AddressTable::Base { percpu: true, .. } => negative,
+            _ => Some(0),
+        })
     }
 
     /// `seqs_of_names` holds, in name order, the address-order index of each symbol. Requiring (name,
@@ -868,10 +937,10 @@ impl<'a> Search<'_, 'a> {
                 return Ok(false);
             };
             if let Some(p) = prev {
-                // Long equal names are work too.
+                // Long equal names are work too: the characters compared, not the tokens.
                 for of in [p, i] {
                     let codes = core.names.tokens(image, self.e, of);
-                    budget.spend(codes.map_or(0, |c| c.len() as u64))?;
+                    budget.spend(codes.map_or(0, |c| tokens.expanded_len(c) as u64))?;
                 }
                 let (Some(a), Some(b)) = (name(p), name(i)) else {
                     return Ok(false);
@@ -885,5 +954,30 @@ impl<'a> Search<'_, 'a> {
             prev = Some(i);
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn budget_runs_out() {
+        let mut b = Budget(3);
+        assert_eq!(b.spend(2), Ok(()));
+        assert_eq!(b.spend(2), Err(KallsymsError::Limit));
+        assert_eq!(b.spend(1), Ok(()));
+        assert_eq!(b.spend(1), Err(KallsymsError::Limit));
+    }
+
+    #[test]
+    fn counts_are_bounded() {
+        let markers = (MAX_SYMBOLS / 256) as usize + 1;
+        assert!(plausible_count(u64::from(MAX_SYMBOLS), markers - 1));
+        assert!(!plausible_count(u64::from(MAX_SYMBOLS) + 1, markers));
+        assert!(plausible_count(u64::from(MIN_SYMBOLS), 1));
+        assert!(!plausible_count(u64::from(MIN_SYMBOLS) - 1, 1));
+        assert!(!plausible_count(256, 2));
+        assert!(plausible_count(257, 2));
     }
 }

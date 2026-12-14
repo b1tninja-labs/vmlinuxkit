@@ -480,28 +480,22 @@ fn cli_recovery_report() {
 }
 
 /// Names come from the image. The search accepts only printable ASCII in a token table, so what is left to escape
-/// is the quote and the backslash; a name longer than `KSYM_NAME_LEN` is cut and marked.
+/// is the quote and the backslash. The longest name a kernel table can hold (`KSYM_NAME_LEN` less the type
+/// letter) is written whole.
 #[test]
 fn cli_recovery_hostile_names() {
     let mut syms = kallsyms_syms();
     syms[5].name = "a\"b\\c".to_string();
-    syms[6].name = "x".repeat(600);
+    syms[6].name = "x".repeat(511);
     let f = scratch("names.elf", &kallsyms_image(&syms));
     let path = f.to_str().unwrap();
     let text = String::from_utf8(run(&["--text", "--symbols", path]).stdout).unwrap();
     assert!(text.contains(r#" a"b\\c"#), "{text}");
-    assert!(
-        text.contains(&format!(" {} (name truncated)\n", "x".repeat(512))),
-        "{text}"
-    );
-    assert!(!text.contains(&"x".repeat(513)));
+    assert!(text.contains(&format!(" {}\n", "x".repeat(511))), "{text}");
     let json = String::from_utf8(run(&["--symbols", path]).stdout).unwrap();
     assert!(json.contains(r#""name":"a\"b\\c""#), "{json}");
     assert!(
-        json.contains(&format!(
-            "\"name\":\"{}\",\"name_truncated\":true}}",
-            "x".repeat(512)
-        )),
+        json.contains(&format!("\"name\":\"{}\"}}", "x".repeat(511))),
         "{json}"
     );
 }
@@ -564,7 +558,7 @@ fn cli_heuristic_flag() {
     let (out, _) = recover("f2.elf", &img.bytes, &[]);
     for want in [
         "\"ksymtab\":{\"found\":true,\"method\":\"heuristic\"",
-        "\"evidence\":{\"found_by\":\"search\",\"checks\":[\"entries-resolve\",\"names-sorted\",\"run-of-at-least-8\"]}",
+        "\"evidence\":{\"found_by\":\"search\",\"checks\":[\"entries-resolve\",\"names-sorted\",\"run-of-at-least-8\",\"names-in-exported-string-block\"],\"stray_entries\":0}",
         "\"kcrctab\":{\"state\":\"found\",\"method\":\"heuristic\",\"evidence\":{\"checks\":[\"array-fits-between-entries-and-strings\"",
     ] {
         assert!(out.contains(want), "missing {want} in {out}");
@@ -577,6 +571,20 @@ fn cli_heuristic_flag() {
     let (out, _) = recover("f3.elf", &img.bytes, &[]);
     assert!(
         out.contains("\"kcrctab\":{\"state\":\"absent\",\"method\":\"heuristic\""),
+        "{out}"
+    );
+
+    // A damaged value leaves part of the table, and both views say that there is more.
+    let mut bytes = img.bytes.clone();
+    let at = img.ksymtab + 20 * img.entry_size;
+    bytes[at..at + 4].copy_from_slice(&0x4000_0000u32.to_le_bytes());
+    let (out, _) = recover("f3b.elf", &bytes, &[]);
+    assert!(out.contains("\"exports\":20,"), "{out}");
+    assert!(out.contains("\"stray_entries\":20}"), "{out}");
+    let f = scratch("f3c.elf", &bytes);
+    let out = String::from_utf8(run(&["--text", "--recover", f.to_str().unwrap()]).stdout).unwrap();
+    assert!(
+        out.contains("warning: 20 more entries look like exports"),
         "{out}"
     );
 

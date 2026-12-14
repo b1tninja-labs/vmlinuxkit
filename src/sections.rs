@@ -464,3 +464,31 @@ impl<'a> SymbolTable<'a> {
         u32_e(self.shndx?, index.checked_mul(4)?, self.endian).ok()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn name_up_to_stops_at_the_cap() {
+        let table = SymbolTable {
+            data: &[],
+            entry_size: 24,
+            strings: b"abcdefgh\0",
+            shndx: None,
+            first_global: 0,
+            bits: 64,
+            endian: Endian::Little,
+        };
+        let symbol = ElfSymbol {
+            name_offset: 0,
+            info: 0,
+            other: 0,
+            shndx: 0,
+            value: 0,
+            size: 0,
+        };
+        assert_eq!(table.name_up_to(&symbol, 9), Some(&b"abcdefgh"[..]));
+        assert_eq!(table.name_up_to(&symbol, 8), None);
+    }
+}

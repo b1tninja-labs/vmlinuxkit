@@ -18,8 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use emit::{Crcs, Image, Names, Opts, Shape, Split, Sym, build, build_with};
 use vmlinuxkit::{
-    CrcState, Endian, EntryLayout, Error, Export, KsymImage, Ksymtab, MIN_RUN, Method, Vmlinux,
-    find_ksym_strings,
+    CrcState, Endian, EntryLayout, Error, Export, KsymImage, Ksymtab, MAX_EXPORTS, MIN_RUN, Method,
+    Vmlinux, find_ksym_strings,
 };
 
 fn image(bytes: &[u8]) -> KsymImage<'_> {
@@ -124,6 +124,7 @@ fn ksymtab_synthetic() {
             CrcState::Found
         };
         assert_eq!(k.crc_state(), state, "{what}");
+        assert_eq!(k.stray_entries(), 0, "{what}");
         assert_exports(&k, &img, o, &what);
         // The same image with section headers, read by name and by symbol.
         for names in [Names::Sections, Names::Symbols] {
@@ -328,20 +329,72 @@ fn ksymtab_kcrctab() {
         assert_eq!(k.crc_state(), CrcState::Unrecognised, "{split:?}");
         assert!(k.exports().all(|e| e.crc.is_none()));
     }
-    // Relative CRCs are only read for powerpc (or no machine): elsewhere the words are the values.
-    let o = Opts {
-        shape: Shape::Abs2,
-        crcs: Crcs::Relative,
-        machine: 62,
+    // `CONFIG_MODULE_REL_CRCS`: s390 (22) as well as powerpc, and User-Mode Linux, which is x86.
+    for (machine, be, names) in [
+        (22, true, Names::Stripped),
+        (22, true, Names::Sections),
+        (62, false, Names::Stripped),
+        (62, false, Names::Sections),
+    ] {
+        let o = Opts {
+            shape: Shape::Abs3,
+            crcs: Crcs::Relative,
+            split: Split::Two,
+            empty_ns_string: false,
+            be,
+            names,
+            machine,
+            ..Opts::default()
+        };
+        let img = build(o);
+        let k = match names {
+            Names::Sections => Ksymtab::from_sections(&img.bytes).unwrap(),
+            _ => search(&img.bytes).unwrap(),
+        };
+        assert_eq!(k.crc_state(), CrcState::Found, "{machine} {names:?}");
+        assert_exports(&k, &img, o, "relative");
+    }
+    // An architecture that never selects it: words that all point into the image are neither offsets to
+    // follow nor values to report.
+    for names in [Names::Stripped, Names::Sections] {
+        let o = Opts {
+            shape: Shape::Abs2,
+            crcs: Crcs::Relative,
+            machine: 8,
+            names,
+            ..Opts::default()
+        };
+        let img = build(o);
+        let k = match names {
+            Names::Sections => Ksymtab::from_sections(&img.bytes).unwrap(),
+            _ => search(&img.bytes).unwrap(),
+        };
+        assert_eq!(k.crc_state(), CrcState::Unrecognised, "{names:?}");
+        assert!(k.exports().all(|e| e.crc.is_none()));
+    }
+    // One value in every slot is no CRC table.
+    let img = build(Opts::default());
+    let mut bytes = img.bytes.clone();
+    for i in 0..img.syms.len() {
+        let at = img.kcrctab + 4 * i;
+        bytes[at..at + 4].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+    }
+    let k = search(&bytes).unwrap();
+    assert_eq!(k.crc_state(), CrcState::Unrecognised);
+    // A CRC section that does not hold one word per entry.
+    let img = build(Opts {
+        names: Names::Sections,
         ..Opts::default()
-    };
-    let img = build(o);
-    let k = search(&img.bytes).unwrap();
-    assert!(
-        k.exports()
-            .zip(&img.syms)
-            .all(|(e, s)| e.crc != Some(s.crc))
-    );
+    });
+    let shoff = u64::from_le_bytes(img.bytes[40..48].try_into().unwrap()) as usize;
+    let size_at = shoff + 2 * 64 + 32; // section 2 is __kcrctab
+    let mut bytes = img.bytes.clone();
+    let size = u64::from_le_bytes(bytes[size_at..size_at + 8].try_into().unwrap());
+    assert_eq!(size, 4 * img.syms.len() as u64);
+    bytes[size_at..size_at + 8].copy_from_slice(&(size - 4).to_le_bytes());
+    let k = Ksymtab::from_sections(&bytes).unwrap();
+    assert_eq!(k.crc_state(), CrcState::Unrecognised);
+    assert!(k.exports().all(|e| e.crc.is_none()));
 }
 
 #[test]
@@ -477,6 +530,228 @@ fn ksymtab_strings() {
         .collect();
     let img = build_with(Opts::default(), few);
     assert_eq!(find_ksym_strings(&img.bytes).count(), 0);
+}
+
+/// Sorted value and name pairs exist in kernels that export nothing. Their names are not in a block of
+/// exported names.
+#[test]
+fn ksymtab_no_modules() {
+    let syms: Vec<Sym> = emit::symbols(emit::BASE64)
+        .into_iter()
+        .filter(|s| s.name != "init_uts_ns")
+        .collect();
+    for shape in [Shape::Prel12, Shape::Prel8, Shape::Abs2] {
+        let img = build_with(
+            Opts {
+                shape,
+                split: Split::One,
+                empty_ns_string: shape == Shape::Prel12,
+                ..Opts::default()
+            },
+            syms.clone(),
+        );
+        assert_eq!(search(&img.bytes).err(), Some(Error::Missing), "{shape:?}");
+        // Nor when a block with the known names is elsewhere in the file.
+        let mut bytes = img.bytes.clone();
+        bytes.extend_from_slice(b"\x90\0\x90");
+        for s in emit::symbols(emit::BASE64) {
+            bytes.extend_from_slice(s.name.as_bytes());
+            bytes.push(0);
+        }
+        assert_eq!(find_ksym_strings(&bytes).count(), 1);
+        assert_eq!(search(&bytes).err(), Some(Error::Missing), "{shape:?}");
+    }
+}
+
+/// Export names are unique, so a repeated one ends a run, and many entries naming one string are no table.
+#[test]
+fn ksymtab_names_rise_strictly() {
+    let mut syms = emit::symbols(emit::BASE64);
+    let again = syms.iter().find(|s| s.name == "memcpy").unwrap().clone();
+    syms.push(again);
+    let o = Opts {
+        split: Split::One,
+        ..Opts::default()
+    };
+    let img = build_with(o, syms);
+    let k = search(&img.bytes).unwrap();
+    assert_eq!(k.tables().len(), 2);
+    let mut rest = k.exports();
+    for t in k.tables() {
+        let names: Vec<&[u8]> = rest.by_ref().take(t.count).map(|e| e.name).collect();
+        assert!(names.windows(2).all(|w| w[0] < w[1]), "{names:?}");
+    }
+    let img = build(o);
+    let mut bytes = img.bytes.clone();
+    let target = img.strings
+        + bytes[img.strings..]
+            .windows(8)
+            .position(|w| w == b"_printk\0")
+            .unwrap();
+    for i in 0..img.syms.len() {
+        let field = img.ksymtab + i * img.entry_size + 4;
+        let delta = i32::try_from(target as i64 - field as i64).unwrap();
+        bytes[field..field + 4].copy_from_slice(&delta.to_le_bytes());
+    }
+    assert_eq!(search(&bytes).err(), Some(Error::Missing));
+}
+
+#[test]
+fn ksymtab_partial_tables_are_reported() {
+    let img = build(Opts {
+        split: Split::One,
+        ..Opts::default()
+    });
+    assert_eq!(search(&img.bytes).unwrap().stray_entries(), 0);
+    // Something beside the table that points at the name of a reported export is no left-out entry.
+    let mut bytes = img.bytes.clone();
+    let field = img.ksymtab - img.entry_size + 4;
+    let target = img.strings
+        + bytes[img.strings..]
+            .windows(8)
+            .position(|w| w == b"\0memset\0")
+            .unwrap()
+        + 1;
+    let delta = i32::try_from(target - field).unwrap();
+    bytes[field..field + 4].copy_from_slice(&delta.to_le_bytes());
+    assert_eq!(search(&bytes).unwrap().stray_entries(), 0);
+    // One value that leaves the image, near the start, in the middle and near the end.
+    for at in [9, 20, 31] {
+        let mut bytes = img.bytes.clone();
+        let field = img.ksymtab + at * img.entry_size;
+        bytes[field..field + 4].copy_from_slice(&0x4000_0000u32.to_le_bytes());
+        let k = search(&bytes).unwrap();
+        assert!(k.len() < img.syms.len(), "{at}");
+        assert!(k.stray_entries() > 0, "{at}");
+    }
+    // A `_gpl` table too short to be a run of its own.
+    for gpl in [1, 7] {
+        let mut syms = emit::symbols(emit::BASE64);
+        for (i, s) in syms.iter_mut().enumerate() {
+            s.gpl = i < gpl;
+        }
+        let img = build_with(
+            Opts {
+                split: Split::Two,
+                ..Opts::default()
+            },
+            syms,
+        );
+        let k = search(&img.bytes).unwrap();
+        assert_eq!(k.len(), 40 - gpl);
+        assert_eq!(k.stray_entries(), gpl);
+    }
+}
+
+/// A search over data made to cost as much as it can stops at its budget.
+#[test]
+fn ksymtab_budget() {
+    let base = emit::BASE64;
+    let mut data = Vec::new();
+    for s in emit::symbols(base) {
+        data.extend_from_slice(s.name.as_bytes());
+        data.push(0);
+    }
+    let long = data.len() as u64;
+    data.extend_from_slice(&[b'a'; 511]);
+    data.push(0);
+    while data.len() % 8 != 0 {
+        data.push(0);
+    }
+    while data.len() < 1 << 16 {
+        data.extend_from_slice(&(base + long).to_le_bytes());
+    }
+    // Sixteen segments over the same bytes.
+    let mut image = vec![0u8; 0x1000];
+    image[..4].copy_from_slice(b"\x7fELF");
+    image[4..7].copy_from_slice(&[2, 1, 1]);
+    let mut put =
+        |at: usize, v: u64, n: usize| image[at..at + n].copy_from_slice(&v.to_le_bytes()[..n]);
+    put(16, 2, 2);
+    put(18, 62, 2);
+    put(20, 1, 4);
+    put(32, 64, 8);
+    put(54, 56, 2);
+    put(56, 16, 2);
+    for i in 0..16 {
+        let p = 64 + 56 * i;
+        put(p, 1, 4);
+        put(p + 4, 5, 4);
+        put(p + 8, 0x1000, 8);
+        put(p + 16, base, 8);
+        put(p + 32, data.len() as u64, 8);
+        put(p + 40, data.len() as u64, 8);
+    }
+    image.extend_from_slice(&data);
+    assert_eq!(search(&image).err(), Some(Error::Limit));
+}
+
+/// One table holds at most `MAX_EXPORTS` entries; what follows is reported as left out.
+#[test]
+fn ksymtab_max_exports() {
+    let count = MAX_EXPORTS + 16;
+    let mut data = b"_printk\0init_uts_ns\0kfree\0".to_vec();
+    data.extend((0..32).flat_map(|i| format!("pad{i}\0").into_bytes()));
+    let mut names = Vec::with_capacity(count);
+    for i in 0..count {
+        names.push(data.len() as u32);
+        data.extend_from_slice(format!("s{i:07}\0").as_bytes());
+    }
+    while data.len() % 4 != 0 {
+        data.push(0xff);
+    }
+    let base = 0x1000_0000u32;
+    let table = data.len();
+    for name in names {
+        data.extend_from_slice(&base.to_le_bytes());
+        data.extend_from_slice(&(base + name).to_le_bytes());
+    }
+    let image = KsymImage::flat(
+        &data,
+        u64::from(base),
+        data.len() as u64,
+        32,
+        Endian::Little,
+        Some(40),
+    )
+    .unwrap();
+    let k = Ksymtab::search(&image).unwrap();
+    assert_eq!(k.tables()[0].offset, table);
+    assert_eq!(k.tables()[0].count, MAX_EXPORTS);
+    assert!(k.len() >= MAX_EXPORTS);
+}
+
+/// A namespace is printable text.
+#[test]
+fn ksymtab_namespace_printable() {
+    let img = build(Opts {
+        names: Names::Sections,
+        split: Split::One,
+        ..Opts::default()
+    });
+    assert!(Ksymtab::from_sections(&img.bytes).is_ok());
+    let mut bytes = img.bytes.clone();
+    let at = img.strings
+        + bytes[img.strings..]
+            .windows(6)
+            .position(|w| w == b"CRYPTO")
+            .unwrap();
+    bytes[at + 2] = 1;
+    assert_eq!(Ksymtab::from_sections(&bytes).err(), Some(Error::Malformed));
+}
+
+/// A string too long to be a name starts no run, at its head or anywhere inside it, so that it is read once.
+#[test]
+fn ksymtab_strings_overlong() {
+    let mut data = vec![b'x'; 600];
+    data.push(0);
+    for s in emit::symbols(emit::BASE64) {
+        data.extend_from_slice(s.name.as_bytes());
+        data.push(0);
+    }
+    let found: Vec<_> = find_ksym_strings(&data).collect();
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].offset, found[0].strings), (601, 40));
 }
 
 /// A repeatable stream of bytes (xorshift).
@@ -625,6 +900,7 @@ fn ksymtab_real_sections() {
     let searched = search(&d).unwrap();
     let by_name = Ksymtab::from_sections(&d).unwrap();
     assert_eq!(searched.layout(), by_name.layout());
+    assert_eq!(searched.stray_entries(), 0);
     let mut want = Vec::new();
     for (name, gpl) in [("__ksymtab", false), ("__ksymtab_gpl", true)] {
         if let Some(s) = find(name) {

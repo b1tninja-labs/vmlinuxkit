@@ -8,7 +8,8 @@ mod emit;
 use emit::{Built, Encoding, Order, Spec, Sym, build, symbols, symbols_for};
 use vmlinuxkit::AddressEncoding as E;
 use vmlinuxkit::{
-    AddressEncoding, Endian, Kallsyms, KallsymsError, Layout, Mapping, SeqsCheck, identify,
+    AddressEncoding, Endian, Kallsyms, KallsymsError, Layout, MIN_SYMBOLS, Mapping, SeqsCheck,
+    identify,
 };
 
 fn found(b: &Built) -> Kallsyms<'_> {
@@ -136,6 +137,26 @@ fn variants() -> Vec<(&'static str, Spec, AddressEncoding)> {
                 ..based(v32)
             },
             E::BaseRelative,
+        ),
+        // Up to v4.20 the generator writes `.align 8`: 256 bytes on arm64, PowerPC, MIPS and RISC-V.
+        (
+            "v4.20 arm64 `.align 8`",
+            Spec {
+                seqs: false,
+                align: 256,
+                ..based(old)
+            },
+            E::BaseRelative,
+        ),
+        (
+            "v4.5 to v4.19 arm64 `.align 8`",
+            Spec {
+                seqs: false,
+                align: 256,
+                count: 8,
+                ..absolute(old)
+            },
+            E::Absolute,
         ),
         (
             "v6.15 big-endian 64-bit",
@@ -379,9 +400,13 @@ fn kallsyms_relative_base() {
     // Moving the base moves every address with it.
     let mut image = b.image.clone();
     let at = b.relative_base.unwrap();
-    image[at + 2] ^= 0x01;
+    image[at + 1] ^= 0x01;
     let moved = Kallsyms::find(&image).unwrap();
-    assert_eq!(moved.symbol(5).unwrap().address, b.syms[5].addr ^ 0x1_0000);
+    assert_eq!(moved.symbol(5).unwrap().address, b.syms[5].addr ^ 0x100);
+    // To an address the ELF file loads nothing at, it is no base.
+    let mut away = b.image.clone();
+    away[at + 3] ^= 0x10;
+    assert!(Kallsyms::find(&away).is_err());
     // A base that is no address.
     image[at..at + 8].fill(0);
     assert!(Kallsyms::find(&image).is_err());
@@ -425,6 +450,7 @@ fn kallsyms_seqs_of_names() {
     }
     // Before v6.2 there is none.
     let spec = variants()[9].1;
+    assert!(!spec.seqs);
     let old = build(&spec, &symbols_for(&spec));
     assert_eq!(found(&old).evidence().seqs, SeqsCheck::Absent);
     assert_eq!(
@@ -531,6 +557,250 @@ fn kallsyms_relative_base_after_padding() {
             check("after padding", &b, &k);
         }
     }
+}
+
+/// `symbols_for` with names short enough for the one-byte lengths before v6.1.
+fn short_names(count: usize, text: u64, percpu: bool) -> Vec<Sym> {
+    let mut syms = symbols(count, text, percpu);
+    for s in &mut syms {
+        s.name.truncate(100);
+    }
+    syms
+}
+
+#[test]
+fn kallsyms_power_of_two_align() {
+    let text = 0xffff_0000_1008_0000;
+    let old = Spec {
+        order: Order::AddressesFirst,
+        seqs: false,
+        align: 256,
+        base: text,
+        ..Spec::v7()
+    };
+    // Every padding length that the symbol count can give.
+    for n in (600..664).step_by(7) {
+        for count in [4, 8] {
+            for encoding in [Encoding::BaseRelative, Encoding::Absolute] {
+                for elf in [true, false] {
+                    let spec = Spec {
+                        encoding,
+                        count,
+                        elf,
+                        ..old
+                    };
+                    let b = build(&spec, &short_names(n, text, false));
+                    let what = format!("{n} symbols, {count}-byte counts, {encoding:?}, elf {elf}");
+                    let k = Kallsyms::find(&b.image).unwrap_or_else(|e| panic!("{what}: {e}"));
+                    check(&what, &b, &k);
+                }
+            }
+        }
+    }
+}
+
+/// `_text` off a page boundary: the per-CPU reading of a base-relative table starts at 0, which looks more
+/// aligned than the truth.
+#[test]
+fn kallsyms_unaligned_text() {
+    let text = 0xffff_ffff_8100_0400;
+    let v6 = Spec {
+        align: 8,
+        encoding: Encoding::BaseRelative,
+        ..Spec::v7()
+    };
+    let old = Spec {
+        order: Order::AddressesFirst,
+        ..v6
+    };
+    let older = Spec { seqs: false, ..old };
+    for (name, spec) in [("v6.15", v6), ("v6.2", old), ("v4.20", older)] {
+        for elf in [true, false] {
+            let spec = Spec {
+                elf,
+                base: text,
+                ..spec
+            };
+            let b = build(&spec, &short_names(700, text, false));
+            let k = Kallsyms::find_with_base(&b.image, text).unwrap();
+            assert_eq!(k.evidence().encoding, E::BaseRelative, "{name} elf {elf}");
+            check(name, &b, &k);
+        }
+    }
+    // A raw 32-bit image needs no base: a per-CPU table with no negative entry is none.
+    let spec = Spec {
+        elf: false,
+        pointer: 4,
+        align: 4,
+        base: 0x8000_0000,
+        ..v6
+    };
+    let b = build(&spec, &symbols(700, 0x8000_0400, false));
+    check("v6.15 32-bit raw", &b, &found(&b));
+    // Without a name index or a base, a raw image of this kind has two readings, and says so.
+    let spec = Spec {
+        elf: false,
+        base: text,
+        ..older
+    };
+    let b = build(&spec, &short_names(700, text, false));
+    match Kallsyms::find(&b.image) {
+        Ok(k) => check("v4.20 raw", &b, &k),
+        Err(e) => assert_eq!(e, KallsymsError::Ambiguous { symbols: 720 }),
+    }
+}
+
+/// A 32-bit fixed-address kernel: the absolute words also read as place-relative ones.
+#[test]
+fn kallsyms_absolute32_unaligned() {
+    let text = 0x8000_0400;
+    for big_endian in [false, true] {
+        for elf in [true, false] {
+            let spec = Spec {
+                pointer: 4,
+                base: 0x8000_0000,
+                encoding: Encoding::Absolute32,
+                elf,
+                big_endian,
+                ..Spec::v7()
+            };
+            let b = build(&spec, &symbols(700, text, false));
+            if elf {
+                let k = found(&b);
+                assert_eq!(k.evidence().encoding, E::Absolute32);
+                check("elf", &b, &k);
+                continue;
+            }
+            // The caller's base tells them apart.
+            let k = Kallsyms::find_with_base(&b.image, spec.base).unwrap();
+            assert_eq!(k.evidence().encoding, E::Absolute32);
+            check("with base", &b, &k);
+            // Nothing does without it.
+            let e = Kallsyms::find(&b.image).unwrap_err();
+            assert_eq!(e, KallsymsError::Ambiguous { symbols: 720 });
+            assert!(e.to_string().starts_with("720 "));
+        }
+    }
+}
+
+/// The first negative entry of a per-CPU table is the base itself, stored as -1.
+#[test]
+fn kallsyms_percpu_first_negative() {
+    let spec = variants()[4].1;
+    assert_eq!(spec.encoding, Encoding::Percpu);
+    let b = build(&spec, &symbols_for(&spec));
+    let mut image = b.image.clone();
+    // `_text` and every alias of it, after the four per-CPU symbols: all -1, made -2.
+    let aliases = b.syms.iter().filter(|s| s.addr == b.syms[4].addr).count();
+    assert!(aliases >= 2);
+    for i in 4..4 + aliases {
+        let at = b.addresses + 4 * i;
+        assert_eq!(image[at..at + 4], [0xff; 4]);
+        image[at] = 0xfe;
+    }
+    assert_eq!(
+        Kallsyms::find(&image).unwrap_err(),
+        KallsymsError::NoAddresses { symbols: 720 }
+    );
+}
+
+/// A link-time-optimised v6.2 or v6.3 kernel sorts names with the text from the first `.` cut off.
+#[test]
+fn kallsyms_lto_name_order() {
+    let spec = variants()[6].1;
+    assert_eq!((spec.order, spec.seqs), (Order::AddressesFirst, true));
+    let mut syms = symbols_for(&spec);
+    for (i, name) in ["x.d", "x.c", "x.b", "x.a"].into_iter().enumerate() {
+        syms.push(Sym {
+            addr: syms.last().unwrap().addr + 0x10,
+            kind: b't',
+            name: name.to_string(),
+        });
+        assert_eq!(syms.len(), 721 + i);
+    }
+    let b = build(&spec, &syms);
+    let clean = |i: usize| syms[i].name.split('.').next().unwrap();
+    let mut order: Vec<usize> = (0..syms.len()).collect();
+    order.sort_by_key(|&i| (clean(i), syms[i].addr, i));
+    let mut image = b.image.clone();
+    let at = b.seqs.unwrap();
+    for (k, &i) in order.iter().enumerate() {
+        image[at + 3 * k..at + 3 * k + 3]
+            .copy_from_slice(&u32::try_from(i).unwrap().to_be_bytes()[1..]);
+    }
+    let k = Kallsyms::find(&image).unwrap();
+    assert_eq!(k.evidence().seqs, SeqsCheck::Verified);
+    // The binary search cannot find these by their whole names; the walk does.
+    for s in &syms[720..] {
+        let got = k.lookup(s.name.as_bytes()).expect(&s.name);
+        assert_eq!(got.address, s.addr, "{}", s.name);
+    }
+}
+
+#[test]
+fn kallsyms_min_symbols() {
+    let spec = Spec::v7();
+    let text = 0xffff_ffff_8100_0000;
+    let few = |n: usize| {
+        let mut syms = symbols(40, text, false);
+        syms.truncate(n);
+        build(&spec, &syms)
+    };
+    assert_eq!(MIN_SYMBOLS, 16);
+    assert_eq!(found(&few(16)).len(), 16);
+    for n in [1, 2, 15] {
+        assert!(Kallsyms::find(&few(n).image).is_err(), "{n}");
+    }
+}
+
+/// A name is at most `KSYM_NAME_LEN` (512) characters with its type letter, so a longer expansion is no name.
+#[test]
+fn kallsyms_name_length_cap() {
+    let spec = Spec::v7();
+    for (len, ok) in [(511, true), (512, false), (600, false)] {
+        let mut syms = symbols_for(&spec);
+        syms[6].name = "x".repeat(len);
+        let b = build(&spec, &syms);
+        match Kallsyms::find(&b.image) {
+            Ok(k) => {
+                assert!(ok, "{len} accepted");
+                assert_eq!(k.symbol(6).unwrap().name.bytes().count(), len);
+            }
+            Err(e) => assert!(!ok, "{len}: {e}"),
+        }
+    }
+}
+
+/// Names tables whose records claim 32767 tokens: each was walked to its end and charged as one record.
+#[test]
+fn kallsyms_long_records_are_bounded() {
+    let mut image = Vec::new();
+    while image.len() < 98_816 {
+        image.extend_from_slice(&[1, 0, 0, 0, 0xff, 0xff, 0x41, 0x41]);
+    }
+    image.resize(image.len() + 32_784, 0x41);
+    image.resize(image.len() + 768, 0);
+    let table = image.len();
+    let mut starts = Vec::new();
+    for c in 0..=255u8 {
+        starts.push(u16::try_from(image.len() - table).unwrap());
+        if (0x41..0x49).contains(&c) {
+            image.push(c);
+        } else {
+            image.extend_from_slice(b"zz");
+        }
+        image.push(0);
+    }
+    while image.len() % 4 != 0 {
+        image.push(0);
+    }
+    for s in starts {
+        image.extend_from_slice(&s.to_le_bytes());
+    }
+    let start = std::time::Instant::now();
+    assert!(Kallsyms::find(&image).is_err());
+    // Minutes before the records were bounded, well under a second now, in a debug build.
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
 
 /// Deterministic noise.

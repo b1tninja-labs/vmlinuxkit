@@ -14,8 +14,8 @@ use vmlinuxkit::{
     find_uts_names, version_agreement,
 };
 
-/// The most bytes of one recovered name that are written (`KSYM_NAME_LEN`). A token table can expand a short
-/// record to megabytes, so a longer name is cut and marked.
+/// The most bytes of one recovered name that are written (`KSYM_NAME_LEN`). The search refuses longer names;
+/// this bound holds whatever the library hands over, and a name it cuts is marked.
 const MAX_NAME_OUT: usize = 512;
 
 /// What to print beyond the summary.
@@ -250,7 +250,12 @@ fn kallsyms_checks(k: &Kallsyms<'_>) -> Vec<&'static str> {
 fn export_checks(m: Method) -> &'static [&'static str] {
     match m {
         Method::Sections => &["whole-entries", "entries-resolve", "names-sorted"],
-        _ => &["entries-resolve", "names-sorted", "run-of-at-least-8"],
+        _ => &[
+            "entries-resolve",
+            "names-sorted",
+            "run-of-at-least-8",
+            "names-in-exported-string-block",
+        ],
     }
 }
 
@@ -430,6 +435,9 @@ fn ksymtab_json(w: &mut impl Write, r: &Recovery<'_>, lists: Lists) -> io::Resul
     );
     o.push_str(",\"checks\":");
     js_array(&mut o, export_checks(t.method()));
+    if t.method() == Method::Search {
+        let _ = write!(o, ",\"stray_entries\":{}", t.stray_entries());
+    }
     if let Some(e) = found.sections_issue {
         o.push_str(",\"sections_issue\":");
         string(&mut o, &e.to_string());
@@ -639,6 +647,13 @@ fn ksymtab_text(w: &mut impl Write, r: &Recovery<'_>, lists: Lists) -> io::Resul
         )?;
     }
     writeln!(w, "    checks: {}", export_checks(t.method()).join(", "))?;
+    if t.stray_entries() > 0 {
+        writeln!(
+            w,
+            "    warning: {} more entries look like exports but are in no table above; the list is probably incomplete",
+            t.stray_entries()
+        )?;
+    }
     if let Some(e) = found.sections_issue {
         writeln!(w, "    warning: section headers not used: {e}")?;
     }

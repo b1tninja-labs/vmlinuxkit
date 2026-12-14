@@ -64,6 +64,22 @@ Fixed:
   `SizeOfImage`, and `Payload::size_trailer` is `None`, because those releases append no size.
 - `find_xz_streams` could checksum the input hundreds of times over on hostile data.
 
+- `Kallsyms::find` could report every address wrong with the name index verified: a base-relative table whose `_text`
+  is not on a page boundary was read as a per-CPU one, and a 32-bit absolute table as place-relative. A per-CPU reading
+  now needs a negative entry, the first symbol must be in a loaded segment of an ELF image, and two readings that
+  pass alike and differ are `KallsymsError::Ambiguous`.
+- No `kallsyms` table was found for v4.5 to v4.20 kernels of arm64 and other architectures whose `.align 8` is 256
+  bytes.
+- Names over 512 characters and records over 512 tokens were accepted and each cost up to 32767 bytes of unbudgeted
+  work; a table of fewer than `MIN_SYMBOLS` (16) symbols was accepted.
+- `Ksymtab::search` reported export tables in images that have none: names must now rise strictly and lie in a string
+  block with the known names. The search has a work budget (`Error::Limit`).
+- `Ksymtab` reported wrong CRCs as found for s390 v5.2 to v5.18 (relative CRCs). Words that point into the image
+  on other architectures are `CrcState::Unrecognised`.
+- A damaged or partly recognised export table looked complete: `Ksymtab::stray_entries` counts entries left out, and
+  the command reports `stray_entries`.
+- `find_ksym_strings` read a long unterminated string once per byte; no run now starts inside a string too long to be
+  a name.
 - `Kallsyms::find` on a 64-bit v4.6 to v6.19 layout with the count first (v6.4 on) and an odd number of symbols read
   `relative_base` 4 bytes early: an ELF image was reported as having no address table, and a raw image got wrong
   addresses.

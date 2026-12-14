@@ -32,8 +32,16 @@ const MAX_TABLES: usize = 4;
 const SLACK: usize = 16;
 /// The fewest strings a run needs to be reported by [`find_ksym_strings`].
 const MIN_STRINGS: usize = 32;
+/// The most string blocks a search ties entry names to.
+const MAX_BLOCKS: usize = 64;
+/// Entries looked at on each side of the tables for ones that resolve but are not part of them.
+const STRAY_WINDOW: usize = 64;
+/// Units of work (entries tried and string bytes read) allowed per image byte, and a floor for small images.
+const BUDGET_PER_BYTE: u64 = 64;
+const BUDGET_FLOOR: u64 = 1 << 24;
 
 const EM_386: u16 = 3;
+const EM_S390: u16 = 22;
 const EM_PPC: u16 = 20;
 const EM_PPC64: u16 = 21;
 const EM_X86_64: u16 = 62;
@@ -272,8 +280,28 @@ struct Raw<'a> {
     namespace_offset: Option<usize>,
 }
 
+/// The work left to a search, so that overlapping segments or long strings cannot make it run for hours.
+struct Budget(u64);
+
+impl Budget {
+    fn new(len: usize) -> Self {
+        Self(BUDGET_FLOOR.saturating_add(BUDGET_PER_BYTE.saturating_mul(len as u64)))
+    }
+
+    fn spend(&mut self, n: usize) -> Result<(), Error> {
+        self.0 = self.0.checked_sub(n as u64).ok_or(Error::Limit)?;
+        Ok(())
+    }
+}
+
 /// Reads and resolves the entry at file offset `at`, or `None` when any field does not fit the layout.
-fn entry<'a>(img: &KsymImage<'a>, layout: EntryLayout, at: usize) -> Option<Raw<'a>> {
+/// `read` grows by the string bytes looked at.
+fn entry<'a>(
+    img: &KsymImage<'a>,
+    layout: EntryLayout,
+    at: usize,
+    read: &mut usize,
+) -> Option<Raw<'a>> {
     let step = layout.size(if img.wide { 64 } else { 32 }) / layout.fields();
     // (stored word is zero, target address) of field `i`.
     let field = |i: usize| -> Option<(bool, u64)> {
@@ -299,14 +327,19 @@ fn entry<'a>(img: &KsymImage<'a>, layout: EntryLayout, at: usize) -> Option<Raw<
         return None;
     }
     let name_offset = img.offset_of(name_at)?;
-    let name = img.identifier(name_offset)?;
+    let name = img.identifier(name_offset);
+    // A string that is refused may have been searched to the cap.
+    *read += name.map_or(MAX_NAME, <[u8]>::len);
+    let name = name?;
     let mut namespace = None;
     let mut namespace_offset = None;
     if layout.fields() == 3 {
         let (ns_zero, ns_at) = field(2)?;
         if !ns_zero {
             let off = img.offset_of(ns_at)?;
-            let s = img.namespace(off)?;
+            let s = img.namespace(off);
+            *read += s.map_or(MAX_NAME, <[u8]>::len);
+            let s = s?;
             namespace_offset = Some(off);
             namespace = (!s.is_empty()).then_some(s);
         }
@@ -318,6 +351,51 @@ fn entry<'a>(img: &KsymImage<'a>, layout: EntryLayout, at: usize) -> Option<Raw<
         namespace,
         namespace_offset,
     })
+}
+
+/// The file offset and the text of the name of the entry at `at`, whatever its other fields hold.
+fn name_field<'a>(
+    img: &KsymImage<'a>,
+    layout: EntryLayout,
+    at: usize,
+) -> Option<(usize, &'a [u8])> {
+    let step = layout.size(if img.wide { 64 } else { 32 }) / layout.fields();
+    let off = at.checked_add(step)?;
+    let target = if layout.is_relative() {
+        let delta = sign_extend(img.word32(off)?);
+        img.vaddr_of(off)?.wrapping_add(delta) & img.mask()
+    } else {
+        img.pointer(off)?
+    };
+    let name_offset = img.offset_of(target)?;
+    Some((name_offset, img.identifier(name_offset)?))
+}
+
+/// The string blocks that hold the known names: where the names of real entries are.
+struct Blocks {
+    block: [(usize, usize); MAX_BLOCKS],
+    len: usize,
+}
+
+impl Blocks {
+    fn find(data: &[u8]) -> Self {
+        let mut out = Self {
+            block: [(0, 0); MAX_BLOCKS],
+            len: 0,
+        };
+        for (slot, run) in out.block.iter_mut().zip(find_ksym_strings(data)) {
+            *slot = (run.offset, run.offset + run.len);
+            out.len += 1;
+        }
+        out
+    }
+
+    /// The block that the string at `offset` starts in.
+    fn holding(&self, offset: usize) -> Option<usize> {
+        self.block[..self.len]
+            .iter()
+            .position(|&(start, end)| (start..end).contains(&offset))
+    }
 }
 
 /// One run of entries: `__ksymtab` or `__ksymtab_gpl`.
@@ -359,6 +437,15 @@ pub enum CrcState {
     Unrecognised,
 }
 
+/// How the words of a CRC array read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CrcForm {
+    Literal,
+    Relative,
+    /// Offsets into the image where the architecture does not use them, or not all of them.
+    Unclear,
+}
+
 /// The exported symbol tables of an image.
 #[derive(Debug, Clone, Copy)]
 pub struct Ksymtab<'a> {
@@ -369,6 +456,7 @@ pub struct Ksymtab<'a> {
     method: Method,
     crc: CrcState,
     relative_crc: bool,
+    strays: usize,
 }
 
 /// One exported symbol.
@@ -392,6 +480,8 @@ pub struct Export<'a> {
 struct Run {
     offset: usize,
     count: usize,
+    /// The string block the names are in.
+    block: usize,
 }
 
 /// The longest runs seen for one layout.
@@ -417,30 +507,48 @@ impl Runs {
     }
 }
 
-/// Entries from `at` that resolve and whose names do not decrease.
+/// Entries from `at` that resolve and whose names rise strictly, and the string block of those names. With
+/// `blocks`, every name must be in the one block, one that holds the known names.
 fn run_length(
     img: &KsymImage<'_>,
     layout: EntryLayout,
     size: usize,
-    at: usize,
-    end: usize,
-) -> usize {
+    (at, end): (usize, usize),
+    blocks: Option<&Blocks>,
+    budget: &mut Budget,
+) -> Result<(usize, usize), Error> {
     let mut n = 0;
+    let mut block = 0;
     let mut last: &[u8] = b"";
     let mut off = at;
     while n < MAX_EXPORTS && off.checked_add(size).is_some_and(|e| e <= end) {
-        match entry(img, layout, off) {
-            // The linker script sorts the entries by name and the loader relies on it (`bsearch`).
-            Some(e) if e.name >= last => last = e.name,
-            _ => break,
+        let mut read = 0;
+        let found = entry(img, layout, off, &mut read);
+        budget.spend(1 + read)?;
+        // The linker script sorts the entries by name, the names are unique and the loader relies on it
+        // (`bsearch`).
+        let Some(e) = found.filter(|e| e.name > last) else {
+            break;
+        };
+        if let Some(blocks) = blocks {
+            match blocks.holding(e.name_offset) {
+                Some(b) if n == 0 || b == block => block = b,
+                _ => break,
+            }
         }
+        last = e.name;
         n += 1;
         off += size;
     }
-    n
+    Ok((n, block))
 }
 
-fn scan(img: &KsymImage<'_>, layout: EntryLayout) -> Runs {
+fn scan(
+    img: &KsymImage<'_>,
+    layout: EntryLayout,
+    blocks: &Blocks,
+    budget: &mut Budget,
+) -> Result<Runs, Error> {
     let size = layout.size(if img.wide { 64 } else { 32 });
     // 4 or 8, so it fits any `usize`.
     let align = if layout.alignment(img.wide) == 8 {
@@ -457,11 +565,12 @@ fn scan(img: &KsymImage<'_>, layout: EntryLayout) -> Runs {
         let skew = usize::try_from(l.vaddr % align as u64).unwrap_or(0);
         let mut at = l.offset + (align - skew) % align;
         while at < end {
-            let n = run_length(img, layout, size, at, end);
+            let (n, block) = run_length(img, layout, size, (at, end), Some(blocks), budget)?;
             if n >= MIN_RUN {
                 runs.push(Run {
                     offset: at,
                     count: n,
+                    block,
                 });
                 // Skip the run, staying on the alignment grid.
                 at += (n * size).next_multiple_of(align);
@@ -470,7 +579,65 @@ fn scan(img: &KsymImage<'_>, layout: EntryLayout) -> Runs {
             }
         }
     }
-    runs
+    Ok(runs)
+}
+
+/// Whether an entry of the chosen tables has `s` as its name or namespace. Each table is sorted by name.
+fn reported(img: &KsymImage<'_>, layout: EntryLayout, chosen: &[Run], s: &[u8]) -> bool {
+    let size = layout.size(if img.wide { 64 } else { 32 });
+    let at = |r: &Run, i: usize| entry(img, layout, r.offset + i * size, &mut 0);
+    let named = chosen.iter().any(|r| {
+        let (mut low, mut high) = (0, r.count);
+        while low < high {
+            let mid = low + (high - low) / 2;
+            match at(r, mid).map(|e| e.name.cmp(s)) {
+                Some(core::cmp::Ordering::Less) => low = mid + 1,
+                Some(core::cmp::Ordering::Greater) => high = mid,
+                Some(core::cmp::Ordering::Equal) => return true,
+                None => break,
+            }
+        }
+        false
+    });
+    named
+        || chosen
+            .iter()
+            .any(|r| (0..r.count).any(|i| at(r, i).is_some_and(|e| e.namespace == Some(s))))
+}
+
+/// Entries left out of the chosen tables: those of other runs naming strings of the same block, and, within
+/// a short distance before and after the tables, positions whose name field points at the start of a string
+/// of the block that no chosen entry names. Export names are unique, so a whole table leaves none.
+fn stray_entries(
+    img: &KsymImage<'_>,
+    layout: EntryLayout,
+    blocks: &Blocks,
+    runs: &Runs,
+    chosen: &[Run],
+) -> usize {
+    let size = layout.size(if img.wide { 64 } else { 32 });
+    let (Some(first), Some(last)) = (chosen.first(), chosen.last()) else {
+        return 0;
+    };
+    let others = || {
+        runs.all()
+            .iter()
+            .filter(|r| r.block == first.block && !chosen.iter().any(|c| c.offset == r.offset))
+    };
+    let end = last.offset + last.count * size;
+    let beside = (1..=STRAY_WINDOW)
+        .filter_map(|k| first.offset.checked_sub(k * size))
+        .chain((0..STRAY_WINDOW).filter_map(|k| end.checked_add(k * size)))
+        .filter(|&at| {
+            !others().any(|r| (r.offset..r.offset + r.count * size).contains(&at))
+                && name_field(img, layout, at).is_some_and(|(o, s)| {
+                    blocks.holding(o) == Some(first.block)
+                        && o.checked_sub(1).and_then(|p| img.data.get(p)) == Some(&0)
+                        && !reported(img, layout, chosen, s)
+                })
+        })
+        .count();
+    beside + others().map(|r| r.count).sum::<usize>()
 }
 
 /// The longest run and the runs that touch it, in address order.
@@ -481,7 +648,7 @@ fn chain(runs: &Runs, size: usize) -> ([Run; MAX_TABLES], usize) {
     };
     let touches = |a: &Run, b: &Run| {
         let end = a.offset + a.count * size;
-        b.offset >= end && b.offset - end < size.min(SLACK)
+        a.block == b.block && b.offset >= end && b.offset - end < size.min(SLACK)
     };
     let mut first = best;
     let mut steps = 0;
@@ -506,27 +673,36 @@ fn chain(runs: &Runs, size: usize) -> ([Run; MAX_TABLES], usize) {
 
 impl<'a> Ksymtab<'a> {
     /// Searches the loaded bytes for the tables. Every layout the machine allows is tried and the longest sorted
-    /// run wins, with its neighbours: two touching runs are `__ksymtab` and `__ksymtab_gpl`, in that order. The
-    /// name order is what separates them, so a damaged table whose order breaks with at least [`MIN_RUN`] sorted
-    /// entries left reads the same way; after a break with fewer left, those entries are dropped.
+    /// run wins, with its neighbours: two touching runs are `__ksymtab` and `__ksymtab_gpl`, in that order. A run
+    /// is entries whose names rise strictly and lie in one string block that [`find_ksym_strings`] reports, so an
+    /// image without such a block (a kernel without `CONFIG_MODULES`) has no table. The name order is what
+    /// separates two tables, so a damaged table whose order breaks with at least [`MIN_RUN`] sorted entries left
+    /// reads the same way. A result can be part of the exports only: see [`Ksymtab::stray_entries`].
     ///
     /// # Errors
     ///
-    /// [`Error::Missing`] when no run of [`MIN_RUN`] entries exists under any layout.
+    /// [`Error::Missing`] when no run of [`MIN_RUN`] entries exists under any layout, [`Error::Limit`] when the
+    /// work budget, proportional to the image size, ran out.
     pub fn search(image: &KsymImage<'a>) -> Result<Self, Error> {
-        let mut best: Option<(EntryLayout, [Run; MAX_TABLES], usize, usize)> = None;
+        let blocks = Blocks::find(image.data);
+        if blocks.len == 0 {
+            return Err(Error::Missing);
+        }
+        let mut budget = Budget::new(image.data.len());
+        let mut best: Option<(EntryLayout, Runs, [Run; MAX_TABLES], usize, usize)> = None;
         for layout in EntryLayout::ALL {
             if !layout.possible_on(image.machine) {
                 continue;
             }
             let size = layout.size(if image.wide { 64 } else { 32 });
-            let (runs, len) = chain(&scan(image, layout), size);
+            let all = scan(image, layout, &blocks, &mut budget)?;
+            let (runs, len) = chain(&all, size);
             let total: usize = runs[..len].iter().map(|r| r.count).sum();
-            if total > best.map_or(0, |b| b.3) {
-                best = Some((layout, runs, len, total));
+            if total > best.as_ref().map_or(0, |b| b.4) {
+                best = Some((layout, all, runs, len, total));
             }
         }
-        let (layout, runs, len, _) = best.ok_or(Error::Missing)?;
+        let (layout, all, runs, len, _) = best.ok_or(Error::Missing)?;
         let mut tables = [Table::default(); MAX_TABLES];
         for (i, (t, r)) in tables.iter_mut().zip(&runs[..len]).enumerate() {
             *t = Table {
@@ -546,9 +722,19 @@ impl<'a> Ksymtab<'a> {
             method: Method::Search,
             crc: CrcState::Unrecognised,
             relative_crc: false,
+            strays: stray_entries(image, layout, &blocks, &all, &runs[..len]),
         };
         found.place_crc_and_flags();
         Ok(found)
+    }
+
+    /// How many entries of the same shape lie outside the reported tables but name exported strings. Zero is
+    /// what a whole table gives; anything else means the tables are probably only part of the exports (a
+    /// damaged entry, or a `_gpl` table shorter than [`MIN_RUN`]). Zero does not prove the reverse: damage to
+    /// the very first or last entry's name leaves no trace here. Always zero for [`Method::Sections`].
+    #[must_use]
+    pub const fn stray_entries(&self) -> usize {
+        self.strays
     }
 
     /// The linker script puts `__ksymtab` (and `_gpl`), `__kcrctab` (and `_gpl`), `__kflagstab` and
@@ -579,16 +765,17 @@ impl<'a> Ksymtab<'a> {
                 .map(|_| at)
         };
         // Missing CRCs are written as zero; a table of mostly zeros or one value is not CRCs.
-        let crcs_plausible = |at: usize| {
-            if self.crcs_are_relative(at, total) {
-                return true;
+        let crcs_plausible = |at: usize| match self.crc_form([(at, total)]) {
+            CrcForm::Relative => true,
+            CrcForm::Unclear => false,
+            CrcForm::Literal => {
+                let word = |i: usize| self.image.word32(at + 4 * i);
+                let nonzero = (0..total)
+                    .filter(|&i| word(i).is_some_and(|w| w != 0))
+                    .count();
+                let varied = (1..total).any(|i| word(i) != word(0));
+                nonzero * 2 > total && varied
             }
-            let word = |i: usize| self.image.word32(at + 4 * i);
-            let nonzero = (0..total)
-                .filter(|&i| word(i).is_some_and(|w| w != 0))
-                .count();
-            let varied = (1..total).any(|i| word(i) != word(0));
-            nonzero * 2 > total && varied
         };
         let (crc_at, flag_at) =
             if fits(5) && crcs_plausible(end) && usable_flags(end + 4 * total).is_some() {
@@ -607,7 +794,8 @@ impl<'a> Ksymtab<'a> {
         } else {
             CrcState::Absent
         };
-        self.relative_crc = crc_at.is_some_and(|at| self.crcs_are_relative(at, total));
+        self.relative_crc =
+            crc_at.is_some_and(|at| self.crc_form([(at, total)]) == CrcForm::Relative);
         let mut done = 0;
         let count = self.count;
         for t in &mut self.tables[..count] {
@@ -617,14 +805,33 @@ impl<'a> Ksymtab<'a> {
         }
     }
 
-    /// Powerpc up to v5.18 (`CONFIG_MODULE_REL_CRCS`) stores the distance from the slot to the word holding the
-    /// CRC. Every slot then points into the image, which literal CRCs do not do.
-    fn crcs_are_relative(&self, at: usize, total: usize) -> bool {
-        matches!(self.image.machine, None | Some(EM_PPC | EM_PPC64))
-            && (0..total).all(|i| {
-                let slot = at + 4 * i;
-                self.image.word32(slot) != Some(0) && self.relative_target(slot).is_some()
-            })
+    /// What the words of the CRC arrays `(offset, count)` are. With `CONFIG_MODULE_REL_CRCS` a slot holds the
+    /// distance to the word holding the CRC, so every slot points into the image, which literal CRCs do not
+    /// do. It is selected up to v5.18 by powerpc (relocatable), s390 (from v5.2) and User-Mode Linux, an x86
+    /// image. Slots that mostly point into the image but cannot be read that way are not reported as values.
+    fn crc_form(&self, arrays: impl IntoIterator<Item = (usize, usize)>) -> CrcForm {
+        let mut total = 0;
+        let mut pointing = 0;
+        for (at, count) in arrays {
+            total += count;
+            pointing += (0..count)
+                .filter(|i| {
+                    let slot = at + 4 * i;
+                    self.image.word32(slot) != Some(0) && self.relative_target(slot).is_some()
+                })
+                .count();
+        }
+        let selects = matches!(
+            self.image.machine,
+            None | Some(EM_PPC | EM_PPC64 | EM_S390 | EM_386 | EM_X86_64)
+        );
+        if total > 0 && pointing == total && selects {
+            CrcForm::Relative
+        } else if pointing * 2 > total {
+            CrcForm::Unclear
+        } else {
+            CrcForm::Literal
+        }
     }
 
     fn relative_target(&self, slot: usize) -> Option<usize> {
@@ -650,6 +857,7 @@ impl<'a> Ksymtab<'a> {
         ];
         let two_tables = found.ksymtab_gpl.is_some();
         let mut last_error = Error::Missing;
+        let mut budget = Budget::new(d.len());
         'layout: for layout in EntryLayout::ALL {
             if !layout.possible_on(image.machine) {
                 continue;
@@ -663,17 +871,19 @@ impl<'a> Ksymtab<'a> {
                 method: Method::Sections,
                 crc: CrcState::Absent,
                 relative_crc: false,
+                strays: 0,
             };
             for &(span, crc, gpl) in &tables {
                 let Some(span) = span else { continue };
                 let count = span.size / size;
                 let offset = image.offset_of(span.vaddr);
-                let Some(offset) = offset.filter(|_| span.size % size == 0 && count <= MAX_EXPORTS)
-                else {
+                let Some(offset) = offset.filter(|_| span.size % size == 0) else {
                     last_error = Error::Malformed;
                     continue 'layout;
                 };
-                if run_length(&image, layout, size, offset, offset + span.size) != count {
+                // The run stops at `MAX_EXPORTS`, so a longer table is refused here too.
+                let range = (offset, offset + span.size);
+                if run_length(&image, layout, size, range, None, &mut budget)?.0 != count {
                     last_error = Error::Malformed;
                     continue 'layout;
                 }
@@ -709,9 +919,16 @@ impl<'a> Ksymtab<'a> {
             if out.count == 0 {
                 return Err(Error::Missing);
             }
-            let total: usize = out.tables().iter().map(|t| t.count).sum();
-            if let Some(at) = out.tables[0].crc {
-                out.relative_crc = out.crcs_are_relative(at, total);
+            let arrays = out.tables().iter().filter_map(|t| Some((t.crc?, t.count)));
+            match out.crc_form(arrays) {
+                CrcForm::Literal => {}
+                CrcForm::Relative => out.relative_crc = true,
+                CrcForm::Unclear => {
+                    out.crc = CrcState::Unrecognised;
+                    for t in &mut out.tables {
+                        t.crc = None;
+                    }
+                }
             }
             return Ok(out);
         }
@@ -780,7 +997,7 @@ impl<'a> Ksymtab<'a> {
         let size = self.entry_size();
         self.tables().iter().flat_map(move |&t| {
             (0..t.count).filter_map(move |i| {
-                entry(&self.image, self.layout, t.offset + i * size).map(|e| (t, i, e))
+                entry(&self.image, self.layout, t.offset + i * size, &mut 0).map(|e| (t, i, e))
             })
         })
     }
@@ -876,8 +1093,15 @@ impl Iterator for StringRuns<'_> {
                     break;
                 }
             }
-            // Past the run, or past the byte that could not start one.
-            self.pos = if strings > 0 { end } else { start + 1 };
+            // Past the run, or past the printable bytes that could not start one: none of them does, or the
+            // string is too long, and looking again from each would read it once per byte.
+            self.pos = if strings > 0 {
+                end
+            } else {
+                let rest = &self.data[start..];
+                let printable = rest.iter().position(|&b| !(0x21..0x7f).contains(&b));
+                start + printable.map_or(rest.len(), |n| n + 1)
+            };
             if strings >= MIN_STRINGS && probes == 0b111 {
                 return Some(StringRun {
                     offset: start,
