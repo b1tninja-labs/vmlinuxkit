@@ -158,8 +158,23 @@ fn cli_exit_codes() {
     assert!(String::from_utf8(o.stdout).unwrap().contains("arm64-image"));
 }
 
+/// Files over 256 MiB are refused. The file is sparse: only its length is set.
+fn cli_hostile_size_cap() {
+    let p = scratch("big.bin", b"");
+    let f = std::fs::File::options().write(true).open(&p).unwrap();
+    f.set_len((256 << 20) + 1).unwrap();
+    drop(f);
+    let o = run(&[p.to_str().unwrap()]);
+    std::fs::remove_file(&p).unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert!(o.stdout.is_empty());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("larger than 256 MiB"), "{err}");
+}
+
 #[test]
 fn cli_hostile() {
+    cli_hostile_size_cap();
     let dir = scratch("e.bin", b"").parent().unwrap().to_path_buf();
     let empty = dir.join("e.bin");
     let o = run(&[empty.to_str().unwrap()]);
