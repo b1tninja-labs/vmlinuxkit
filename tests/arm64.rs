@@ -788,20 +788,62 @@ fn fit_image() {
         Fit::parse(&b).unwrap().image("k").err(),
         Some(Error::Malformed)
     );
-    // data-position is an address, not a place in this file.
+    // data-position counts from the start of the FIT (U-Boot `fit_image_get_data`, v2025.10), which is what
+    // `mkimage -E -p` writes.
+    // "KERNEL" ends the blob, and the value of the property does not change the length of the tree.
+    let probe = ext(vec![pu32("data-position", 0), pu32("data-size", 6)]);
+    let position = u32::try_from(probe.len() - b"KERNEL".len()).unwrap();
+    let b = ext(vec![pu32("data-position", position), pu32("data-size", 6)]);
+    let k = Fit::parse(&b).unwrap().image("k").unwrap().unwrap();
+    assert_eq!(
+        k.data,
+        ImageData::Position {
+            address: position.into(),
+            size: 6
+        }
+    );
+    assert_eq!(k.data().unwrap(), b"KERNEL");
     let b = ext(vec![
         pu32("data-position", 0x4000_0000),
         pu32("data-size", 6),
     ]);
     let k = Fit::parse(&b).unwrap().image("k").unwrap().unwrap();
+    assert_eq!(k.data(), Err(Error::OutOfRange));
+    let b = ext(vec![pu64("data-position", u64::MAX), pu32("data-size", 6)]);
+    let k = Fit::parse(&b).unwrap().image("k").unwrap().unwrap();
+    assert_eq!(k.data(), Err(Error::OutOfRange));
+    let b = ext(vec![pu32("data-position", 0)]);
     assert_eq!(
-        k.data,
-        ImageData::Position {
-            address: 0x4000_0000,
-            size: 6
-        }
+        Fit::parse(&b).unwrap().image("k").err(),
+        Some(Error::Malformed)
     );
-    assert_eq!(k.data(), Err(Error::Unsupported));
+    // U-Boot looks for data-position, then data-offset, then inline data: the first one present wins.
+    for (extra, expected) in [
+        (
+            vec![
+                prop("data", b"INLINE"),
+                pu32("data-offset", 4),
+                pu32("data-size", 6),
+            ],
+            ImageData::External { offset: 4, size: 6 },
+        ),
+        (
+            vec![
+                prop("data", b"INLINE"),
+                pu32("data-offset", 4),
+                pu32("data-position", 0x30),
+                pu32("data-size", 6),
+            ],
+            ImageData::Position {
+                address: 0x30,
+                size: 6,
+            },
+        ),
+    ] {
+        let b = ext(extra);
+        let k = Fit::parse(&b).unwrap().image("k").unwrap().unwrap();
+        assert_eq!(k.data, expected);
+    }
 
     // A property of the wrong shape is a format error.
     for bad in [

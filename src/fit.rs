@@ -254,9 +254,9 @@ pub enum ImageData<'a> {
         /// Size of the data.
         size: u64,
     },
-    /// `data-position` and `data-size`: a machine address that is not in this file.
+    /// `data-position` and `data-size`: at a fixed offset from the start of the FIT.
     Position {
-        /// The address.
+        /// The offset from the start of the FIT. (The field keeps its 0.1.0 name; it is not a memory address.)
         address: u64,
         /// Size of the data.
         size: u64,
@@ -293,18 +293,20 @@ pub struct FitImage<'a> {
 impl<'a> FitImage<'a> {
     fn from_node(fdt: Fdt<'a>, n: Node<'a>) -> Result<Self, Error> {
         let size = cells_prop(&n, "data-size")?;
-        let data = if let Some(p) = n.property("data")? {
-            ImageData::Inline(p.value)
+        // The order of U-Boot's `fit_image_get_data` (`boot/image-fit.c`, v2025.10): `data-position`, then
+        // `data-offset`, then the `data` property.
+        let data = if let Some(address) = cells_prop(&n, "data-position")? {
+            ImageData::Position {
+                address,
+                size: size.ok_or(Error::Malformed)?,
+            }
         } else if let Some(offset) = cells_prop(&n, "data-offset")? {
             ImageData::External {
                 offset,
                 size: size.ok_or(Error::Malformed)?,
             }
-        } else if let Some(address) = cells_prop(&n, "data-position")? {
-            ImageData::Position {
-                address,
-                size: size.ok_or(Error::Malformed)?,
-            }
+        } else if let Some(p) = n.property("data")? {
+            ImageData::Inline(p.value)
         } else {
             ImageData::Absent
         };
@@ -329,12 +331,11 @@ impl<'a> FitImage<'a> {
         matches!(self.image_type, Some("kernel" | "kernel_noload"))
     }
 
-    /// The image bytes: the `data` property, or the range of the image store a `data-offset` names.
+    /// The image bytes: the range a `data-position` or a `data-offset` names, or the `data` property.
     ///
     /// # Errors
     ///
-    /// [`Error::OutOfRange`] when an external range leaves the input, [`Error::Unsupported`] for a
-    /// `data-position` (an address, not a place in this file), [`Error::Missing`] when there is no data.
+    /// [`Error::OutOfRange`] when an external range leaves the input, [`Error::Missing`] when there is no data.
     pub fn data(&self) -> Result<&'a [u8], Error> {
         match self.data {
             ImageData::Inline(d) => Ok(d),
@@ -346,12 +347,20 @@ impl<'a> FitImage<'a> {
                     .ok()
                     .and_then(|o| store.checked_add(o))
                     .ok_or(Error::OutOfRange)?;
-                let len = usize::try_from(size).map_err(|_| Error::OutOfRange)?;
-                crate::bytes::slice(self.fdt.blob(), start, len).map_err(|_| Error::OutOfRange)
+                self.range(start, size)
             }
-            ImageData::Position { .. } => Err(Error::Unsupported),
+            ImageData::Position { address, size } => {
+                let start = usize::try_from(address).map_err(|_| Error::OutOfRange)?;
+                self.range(start, size)
+            }
             ImageData::Absent => Err(Error::Missing),
         }
+    }
+
+    /// `size` bytes of the input from `start`.
+    fn range(&self, start: usize, size: u64) -> Result<&'a [u8], Error> {
+        let len = usize::try_from(size).map_err(|_| Error::OutOfRange)?;
+        crate::bytes::slice(self.fdt.blob(), start, len).map_err(|_| Error::OutOfRange)
     }
 
     /// Checks one of this image's [`Self::hashes`] over [`Self::data`] (the stored, possibly compressed, bytes).

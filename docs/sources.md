@@ -233,7 +233,7 @@ copied.
   configuration `kernel` or `firmware` (control passes to the firmware), `fdt` (a list of unit names), `loadables`; per image
   `description`, `type`, `arch`, `os`, `compression`, `load`, `entry` (size from the root's `#address-cells`; the reader takes
   four or eight bytes as stored), `data` or the external forms `data-offset` (from the 4-byte boundary after the devicetree) and
-  `data-position` (a machine address), `data-size`, and `hash-N` nodes with `algo` and `value`. FitSpec chapter 5 itself
+  `data-position` (an offset from the start of the FIT; see "Review fixes"), `data-size`, and `hash-N` nodes with `algo` and `value`. FitSpec chapter 5 itself
   (`fitspec.osfw.foundation`) was not read, so a FIT that relies on a rule only FitSpec states is outside the checked set.
   Hash checking is `fit.hash`, not built.
 - **ARM zImage magic** (`arch/arm/boot/compressed/vmlinux.lds.S`, v6.12): `_magic_sig = ZIMAGE_MAGIC(0x016f2818)`, byte-swapped by
@@ -528,6 +528,16 @@ For `payload.frame.xz`, `payload.frame.lzma`, `payload.frame.lz4` and `payload.f
 - **Not read:** whether the kernel build appends bytes after an xz, lzma or lz4 payload. `XzStream::parse` and
   `Lz4LegacyBlocks` expect the stream alone, so a payload range that carries a trailer is refused (xz) or ends in one
   error after the blocks (lz4). A real kernel of each format (R2) would settle it.
+
+## Review fixes (2026-12-13)
+
+Read as files fetched at pinned tags; none is copied into the crate.
+
+- **FIT external data** (U-Boot v2025.10, `boot/image-fit.c`, `fit_image_get_data`): `data-position` is tried first and is
+  an offset from the start of the FIT (`*data = fit + offset`); then `data-offset`, counted from `fdt_totalsize` rounded
+  up to 4; then the `data` property. `tools/fit_image.c` writes `data-position` when `mkimage` is given an external offset
+  (`-p`), as `external_offset + ` the image's place in the data. The tool's own import step prefers `data-offset` when a
+  node has both; the crate follows the boot code.
 
 ## Not read yet
 
