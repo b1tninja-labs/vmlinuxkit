@@ -207,7 +207,7 @@ None were downloaded. Each is a file the owner supplies or approves downloading;
   `fit.configs`, `fit.image`, `arm64.header`, `riscv.header`, `meta.banner-parse`, `uki.sections`, `uki.text-sections`,
   and the synthetic-emitter and negative-control rows of M4 and M5. Re-check a value against its page first
   (`docs/facts-boot.md` is "as extracted").
-- **Needs an owner decision first:** `arm64.pe`, `vmlinux.elf` and `uki.*` (D1), `rebuild.*` (D3).
+- **Needs an owner decision first:** `vmlinux.elf` and `uki.*` (D1), `rebuild.*` (D3).
 - **Blocked on a source:** `ident.other-arch`, `payload.frame.others`, `uimage.multi` (see "Not read yet" in
   `docs/sources.md`).
 - **Needs a real kernel to close:** `ident.real`, `x86.real`, `kallsyms.system-map`, `ksymtab.real`, `uki.real`, and the
