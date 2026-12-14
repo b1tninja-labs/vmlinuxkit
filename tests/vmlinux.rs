@@ -1284,6 +1284,29 @@ fn vmlinux_notes_amplification() {
         assert_eq!(notes.by_ref().count(), MAX_NOTES, "{count}");
         assert_eq!(notes.truncated(), truncated, "{count}");
     }
+    // The cap reached at the end of a segment: a later segment with bytes is left out, an empty one is not.
+    let full = one.repeat(MAX_NOTES);
+    let at = 64 + 2 * 56;
+    for (later, truncated) in [(one.len(), true), (0, false)] {
+        let phdrs = [
+            note_seg(at as u64, full.len() as u64, 4),
+            note_seg((at + full.len()) as u64, later as u64, 4),
+        ];
+        let mut img = elf64(0, &phdrs, 56, at + full.len() + one.len());
+        img[at..at + full.len()].copy_from_slice(&full);
+        img[at + full.len()..].copy_from_slice(&one);
+        let mut notes = Vmlinux::parse(&img).unwrap().notes();
+        assert_eq!(notes.by_ref().count(), MAX_NOTES, "{later}");
+        assert_eq!(notes.truncated(), truncated, "{later}");
+    }
+    // A segment outside the image is an item too: many of them do not yield many errors.
+    let phdrs: Vec<Phdr> = (0..MAX_NOTES + 5)
+        .map(|_| note_seg(1 << 40, 8, 4))
+        .collect();
+    let img = elf64(0, &phdrs, 56, 64 + phdrs.len() * 56);
+    let mut notes = Vmlinux::parse(&img).unwrap().notes();
+    assert_eq!(notes.by_ref().count(), MAX_NOTES);
+    assert!(notes.truncated());
     // More disjoint note segments than are remembered.
     let at = 64 + (MAX_NOTE_SEGMENTS + 1) * 56;
     let phdrs: Vec<Phdr> = (0..=MAX_NOTE_SEGMENTS)

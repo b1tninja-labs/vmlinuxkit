@@ -1,6 +1,6 @@
 //! The human-readable view of a report.
 
-use crate::extra::{Extra, hex};
+use crate::extra::{Extra, hex, salt_shown};
 use std::fmt::Write;
 use vmlinuxkit::{Arch, ArmEra, Endian, Kind, KnownNote, PayloadFormat, Preempt, Report};
 
@@ -196,7 +196,7 @@ fn more(o: &mut String, r: &Report<'_>, data: &[u8], extra: &Extra<'_>) {
                     let detail = match &k {
                         KnownNote::GnuBuildId(b) => format!("build id {}", hex(b, 64)),
                         KnownNote::LinuxBuildSalt(s) => {
-                            format!("build salt \"{}\"", clean(s))
+                            format!("build salt \"{}\"", clean(salt_shown(s)))
                         }
                         KnownNote::XenPhys32Entry(a) => format!("PVH entry {a:#x}"),
                         KnownNote::XenPhys32Reloc { .. } => "PVH relocation".to_string(),

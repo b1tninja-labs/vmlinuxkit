@@ -279,8 +279,9 @@ impl<'a> Iterator for Banners<'a> {
 /// Iterates over every `Linux version <dotted release> (user@host) (compiler) #...` line in `d`, in file order.
 ///
 /// A candidate is `Linux version ` followed by a digit, printable ASCII up to a newline within
-/// [`MAX_BANNER`] bytes, and the documented shape all the way through. The search reads each byte of `d` at
-/// most once. It is a heuristic: it finds strings that look like a banner, which is not proof they are the
+/// [`MAX_BANNER`] bytes, and the documented shape all the way through. Each occurrence of `Linux version ` costs
+/// a bounded number of bytes (a few times [`MAX_BANNER`]), so the work is linear in the length of `d`, though an
+/// image made of such occurrences has each byte read many times. It is a heuristic: it finds strings that look like a banner, which is not proof they are the
 /// kernel's `linux_banner`.
 #[must_use]
 pub fn find_banners(d: &[u8]) -> Banners<'_> {

@@ -44,6 +44,15 @@ impl<'a> Extra<'a> {
     }
 }
 
+/// The most bytes of a build salt that are printed. The note says how long it is, up to the size of the file, and
+/// escaping can print six characters for a byte; a `CONFIG_BUILD_SALT` is a short string.
+pub const MAX_SALT: usize = 256;
+
+/// The part of a build salt that is printed.
+pub fn salt_shown(salt: &[u8]) -> &[u8] {
+    salt.get(..MAX_SALT).unwrap_or(salt)
+}
+
 /// Lower-case hex of at most `cap` bytes.
 pub fn hex(b: &[u8], cap: usize) -> String {
     use std::fmt::Write;

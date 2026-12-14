@@ -702,6 +702,13 @@ fn ident_zboot_v6_2() {
         );
         assert_eq!(r.payload.unwrap().size_trailer(&d), None);
     }
+    // A small word that is not a multiple of 512 is no SizeOfHeaders: it is an appended size like any other.
+    let mut body = stream.to_vec();
+    body.extend_from_slice(&1000u32.to_le_bytes());
+    let d = zboot(0xaa64, "zstd22", &body, 4);
+    let r = identify(&d);
+    assert_eq!(r.zboot.unwrap().uncompressed_size(&d), Ok(1000));
+    assert_eq!(r.payload.unwrap().size_trailer(&d), Some(1000));
     // The three words cut off.
     let mut d = image(0x1_0000, 0x0150_0000, 0x0220_0000);
     d.truncate(d.len() - 1);

@@ -1,8 +1,10 @@
 # Publishing vmlinuxkit to crates.io
 
 `vmlinuxkit` 0.1.0 and `vmlinuxkit-cli` 0.1.0 were published on 2026-12-05 (checked against the crates.io API on
-2026-12-13). Neither `Cargo.toml` sets `publish = false` any more. Publishing a further version is the owner's decision.
-This page records the setup so that a release is a tag push. It follows `vhdkit`'s and `rdpkit`'s `docs/publishing.md`.
+2026-12-13). Version 0.2.0 of both was published by pushing the tag `v0.2.0` (commit `f4f38c3`), through Trusted
+Publishing: GitHub Actions run 49207690618, started 2026-12-14 03:46 UTC (2026-12-13 local), and crates.io records that
+run id for both crates (checked against the API). Neither `Cargo.toml` sets `publish = false` any more. Publishing a
+further version is the owner's decision. This page records the setup so that a release is a tag push. It follows `vhdkit`'s and `rdpkit`'s `docs/publishing.md`.
 Trusted Publishing facts: <https://crates.io/docs/trusted-publishing> (RFC 3691 is the design); re-read it before relying
 on a detail.
 
@@ -30,7 +32,9 @@ A real publish is the owner's act.
 
 ## One-time setup, in order
 
-Steps 1 to 3 are done for 0.1.0. Whether steps 4 to 6 are done is not recorded in this repository.
+Steps 1 to 3 are done for 0.1.0. Steps 4 and 5 are done: the 0.2.0 run published both crates from the `release`
+environment. Whether that environment has required reviewers, and whether step 6 is done, is not recorded in this
+repository.
 
 1. Check the names are free: `https://crates.io/api/v1/crates/vmlinuxkit` and `.../vmlinuxkit-cli` answer 404 when free.
 2. Remove `publish = false` from both packages only when the owner says to publish.

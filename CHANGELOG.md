@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+Changes that alter behaviour since 0.2.0:
+
+- The command prints at most the first 256 bytes of a `Linux` build salt note (`salt` in JSON, `build salt` in text);
+  `desc_len` still gives the length of the descriptor.
+
+Fixed:
+
+- A small `vmlinux` header in front of a large build salt made the command print six times the file size and use
+  gigabytes of memory (1.5 GB of output and 3.5 to 5.5 GB at peak for a 250 MiB file).
+
 ## 0.2.0 (2026-12-13)
 
 Changes that alter behaviour since 0.1.0:

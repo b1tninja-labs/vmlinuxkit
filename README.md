@@ -14,6 +14,8 @@ including changes of behaviour and of the API.
 | x86 `bzImage`/`zImage` (with or without the EFI stub) | boot protocol version and flags, setup size, version string, preferred address, 32/64-bit, payload range and compression |
 | arm64 `Image` (with or without the EFI stub) | endianness, page size, load offset, image size |
 | RISC-V `Image` (with or without the EFI stub) | header version, endianness, text offset, image size |
+| 32-bit ARM `zImage` (with or without the EFI stub) | header era, byte order (BE8 included), start and end, appended devicetree |
+| EFI zboot image | compression type, payload range |
 | `vmlinux` (ELF) | architecture, width, byte order, file type, entry point |
 | flattened devicetree and FIT | header; a FIT is told apart from a plain devicetree |
 | legacy U-Boot `uImage` | the header and its os, arch, type and compression codes |

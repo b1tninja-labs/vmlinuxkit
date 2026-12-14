@@ -24,4 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.85
-      - run: cargo test --workspace
+        id: msrv
+      # `+` is needed: rust-toolchain.toml says stable and wins over the toolchain the step above made the default.
+      - run: cargo +${{ steps.msrv.outputs.name }} --version
+      - run: cargo +${{ steps.msrv.outputs.name }} test --workspace

@@ -1,6 +1,6 @@
 //! A small JSON writer for [`vmlinuxkit::Report`]; no dependency.
 
-use crate::extra::{Extra, hex, known_name};
+use crate::extra::{Extra, hex, known_name, salt_shown};
 use crate::text::is_bidi_control;
 use std::fmt::Write;
 use vmlinuxkit::{
@@ -181,7 +181,7 @@ fn known_note(o: &mut String, k: &KnownNote<'_>) {
         }
         KnownNote::LinuxBuildSalt(s) => {
             o.push_str(",\"salt\":");
-            bytes(o, s);
+            bytes(o, salt_shown(s));
         }
         KnownNote::GnuBuildId(b) => {
             let _ = write!(o, ",\"build_id\":\"{}\"", hex(b, 64));

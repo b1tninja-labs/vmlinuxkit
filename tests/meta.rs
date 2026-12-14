@@ -629,6 +629,26 @@ fn meta_ikheaders_footer_cap() {
 }
 
 #[test]
+fn meta_ikheaders_index_padding() {
+    // Index Padding is zero bytes up to a multiple of four (xz 1.2.1, section 4.4): the CRC-32 is right in every
+    // case here, so only the padding says which index is well formed. The record covers 200 bytes of blocks.
+    let flags = [0, 1];
+    for (pad, found) in [(&[0u8, 0, 0][..], 1), (&[0, 0, 1], 0), (&[0; 7], 0)] {
+        let mut s = b"\xfd7zXZ\0".to_vec();
+        s.extend_from_slice(&flags);
+        s.extend_from_slice(&crc(&flags).to_le_bytes());
+        s.extend_from_slice(&[0; 200]);
+        let mut index = vec![0, 1, 200, 1, 1];
+        index.extend_from_slice(pad);
+        let sum = crc(&index);
+        index.extend_from_slice(&sum.to_le_bytes());
+        s.extend_from_slice(&index);
+        s.extend_from_slice(&xz_footer(u32::try_from(index.len() / 4 - 1).unwrap()));
+        assert_eq!(find_xz_streams(&s).count(), found, "{pad:?}");
+    }
+}
+
+#[test]
 fn meta_ikheaders_start_cap() {
     let one = unhex(XZ_ONE);
     for (bare, found) in [(31, 1), (32, 0)] {

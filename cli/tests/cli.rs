@@ -847,6 +847,35 @@ fn cli_x86_blocks() {
 }
 
 #[test]
+fn cli_size_trailer() {
+    // Protocol 2.15, four setup sectors, a payload 16 bytes into the protected-mode code: an LZ4 legacy stream and
+    // the four bytes the build appends, 0x0012_3456.
+    let mut b = vec![0u8; 0x1000];
+    b[0x1f1] = 4;
+    b[0x1fe..0x200].copy_from_slice(&0xaa55u16.to_le_bytes());
+    b[0x202..0x206].copy_from_slice(b"HdrS");
+    b[0x206..0x208].copy_from_slice(&0x020fu16.to_le_bytes());
+    b[0x248..0x24c].copy_from_slice(&16u32.to_le_bytes());
+    b[0x24c..0x250].copy_from_slice(&12u32.to_le_bytes());
+    b[0xa10..0xa1c].copy_from_slice(b"\x02\x21\x4c\x18abcd\x56\x34\x12\0");
+    let f = scratch("trailer.img", &b);
+    let out = String::from_utf8(run(&[f.to_str().unwrap()]).stdout).unwrap();
+    assert!(
+        out.contains(
+            r#""payload":{"offset":2576,"length":8,"format":"lz4","size_trailer":1193046}"#
+        ),
+        "{out}"
+    );
+    let out = String::from_utf8(run(&["--text", f.to_str().unwrap()]).stdout).unwrap();
+    for want in [
+        "payload: Lz4, bytes 2576..2584",
+        "uncompressed size the build appended: 1193046",
+    ] {
+        assert!(out.contains(want), "missing {want} in {out}");
+    }
+}
+
+#[test]
 fn cli_notes_amplification() {
     // 1000 PT_NOTE headers over one region of 1000 empty notes: a small file that asked for a million notes.
     let (headers, region) = (1000usize, 12_000usize);
@@ -873,6 +902,38 @@ fn cli_notes_amplification() {
     let out = String::from_utf8(o.stdout).unwrap();
     assert!(out.len() < 100_000, "{} bytes of output", out.len());
     assert!(out.contains("warning: notes truncated"), "no mark");
+}
+
+/// The salt note's descriptor is as long as the image says; what is printed of it is not.
+#[test]
+fn cli_build_salt_is_cut() {
+    let salt = vec![1u8; 100_000];
+    let at = 64 + 56;
+    let mut b = vec![0u8; at];
+    b[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    b[16] = 2;
+    b[18] = 62;
+    b[32..40].copy_from_slice(&64u64.to_le_bytes());
+    b[54..56].copy_from_slice(&56u16.to_le_bytes());
+    b[56..58].copy_from_slice(&1u16.to_le_bytes());
+    for w in [6, salt.len() as u32, 0x100] {
+        b.extend_from_slice(&w.to_le_bytes());
+    }
+    b.extend_from_slice(b"Linux\0\0\0");
+    b.extend_from_slice(&salt);
+    b[64] = 4;
+    b[64 + 8..64 + 16].copy_from_slice(&(at as u64).to_le_bytes());
+    let len = (b.len() - at) as u64;
+    b[64 + 32..64 + 40].copy_from_slice(&len.to_le_bytes());
+    let f = scratch("salt.elf", &b);
+    for (flag, one) in [("--json", "\\u0001"), ("--text", "\\x01")] {
+        let o = run(&[flag, f.to_str().unwrap()]);
+        let out = String::from_utf8(o.stdout).unwrap();
+        // The first 256 bytes of the salt, and no more.
+        assert!(out.contains(&one.repeat(256)), "{flag}");
+        assert!(!out.contains(&one.repeat(257)), "{flag}");
+        assert!(out.len() < 8_000, "{flag}: {} bytes of output", out.len());
+    }
 }
 
 /// Names and strings come from the image: none of them may reach the terminal as a control character.
