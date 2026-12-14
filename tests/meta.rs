@@ -562,6 +562,14 @@ fn meta_ikheaders() {
             assert_eq!(find_xz_streams(&bad).count(), 0, "flipped {flip}");
         }
     }
+    // A footer whose flags differ from the header's is refused even when its own CRC-32 is right.
+    let mut other = unhex(XZ_ONE);
+    let n = other.len();
+    other[n - 3] = 0x01;
+    let sum = crc(&other[n - 8..n - 2]);
+    other[n - 12..n - 8].copy_from_slice(&sum.to_le_bytes());
+    assert_eq!(find_xz_streams(&other).count(), 0, "footer flags");
+
     // Two streams back to back are two ranges. A header whose own footer is gone does not borrow the next one's.
     let one = unhex(XZ_ONE);
     let two = [&one[..], &one[..]].concat();
