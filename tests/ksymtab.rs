@@ -446,6 +446,21 @@ fn ksymtab_strings() {
     let range = k.strings_range().unwrap();
     assert!(want.start <= range.start && range.end <= want.end);
     assert!(want.end - range.end < 2 && range.start == want.start);
+    // A linker that merges only identical strings leaves the one empty string between two names.
+    let mut table = Vec::new();
+    for (i, s) in emit::symbols(emit::BASE64).iter().enumerate() {
+        table.extend_from_slice(s.name.as_bytes());
+        table.push(0);
+        if i == 20 {
+            table.push(0);
+        }
+    }
+    let found: Vec<_> = find_ksym_strings(&table).collect();
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        (found[0].offset, found[0].len, found[0].strings),
+        (0, table.len(), 40)
+    );
     // Every probe is required, and so are 32 strings.
     let base = emit::BASE64;
     for probe in ["init_uts_ns", "_printk"] {
