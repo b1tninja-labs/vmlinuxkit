@@ -615,6 +615,16 @@ fn ksymtab_partial_tables_are_reported() {
     let delta = i32::try_from(target - field).unwrap();
     bytes[field..field + 4].copy_from_slice(&delta.to_le_bytes());
     assert_eq!(search(&bytes).unwrap().stray_entries(), 0);
+    // Nor something that points at a namespace the table uses.
+    let target = img.strings
+        + bytes[img.strings..]
+            .windows(8)
+            .position(|w| w == b"\0CRYPTO\0")
+            .unwrap()
+        + 1;
+    let delta = i32::try_from(target - field).unwrap();
+    bytes[field..field + 4].copy_from_slice(&delta.to_le_bytes());
+    assert_eq!(search(&bytes).unwrap().stray_entries(), 0);
     // One value that leaves the image, near the start, in the middle and near the end.
     for at in [9, 20, 31] {
         let mut bytes = img.bytes.clone();
@@ -641,6 +651,62 @@ fn ksymtab_partial_tables_are_reported() {
         assert_eq!(k.len(), 40 - gpl);
         assert_eq!(k.stray_entries(), gpl);
     }
+}
+
+/// What lies beside a table is compared with its namespaces once, not once per candidate: with many entries
+/// and long namespaces that was minutes of string reading outside the search's budget.
+#[test]
+fn ksymtab_strays_are_bounded() {
+    const COUNT: usize = 60_000;
+    let mut data = b"_printk\0init_uts_ns\0kfree\0".to_vec();
+    data.extend((0..32).flat_map(|i| format!("pad{i}\0").into_bytes()));
+    let namespace = data.len() as u32;
+    data.extend_from_slice(&[b'N'; 511]);
+    data.push(0);
+    let names: Vec<u32> = (0..COUNT)
+        .map(|i| {
+            let at = data.len() as u32;
+            data.extend_from_slice(format!("s{i:07}\0").as_bytes());
+            at
+        })
+        .collect();
+    let orphan = data.len() as u32;
+    data.extend_from_slice(b"zz_orphan\0");
+    while data.len() % 4 != 0 {
+        data.push(0xff);
+    }
+    let base = 0x1000_0000u32;
+    let entry = |data: &mut Vec<u8>, value: u32, name: u32, ns: u32| {
+        for word in [value, base + name, ns] {
+            data.extend_from_slice(&word.to_le_bytes());
+        }
+    };
+    // Sixty-four positions on each side whose name field alone resolves.
+    for _ in 0..64 {
+        entry(&mut data, 0, orphan, 0);
+    }
+    for name in names {
+        entry(&mut data, base, name, base + namespace);
+    }
+    for _ in 0..64 {
+        entry(&mut data, 0, orphan, 0);
+    }
+    // Room in the budget, which grows with the image.
+    data.resize(data.len() + 100 * COUNT, 0);
+    let image = KsymImage::flat(
+        &data,
+        u64::from(base),
+        data.len() as u64,
+        32,
+        Endian::Little,
+        Some(40),
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let k = Ksymtab::search(&image).unwrap();
+    assert_eq!((k.len(), k.stray_entries()), (COUNT, 128));
+    let took = started.elapsed();
+    assert!(took.as_secs() < 20, "{took:?}");
 }
 
 /// A search over data made to cost as much as it can stops at its budget.

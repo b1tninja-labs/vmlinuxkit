@@ -727,6 +727,25 @@ fn rebuild_from_kallsyms_head() {
     }
 }
 
+/// A table that stores addresses does not need the caller's base to decode, but the bytes still start there: the
+/// segment goes to the base given, not to `_text`.
+#[test]
+fn rebuild_from_kallsyms_head_stored() {
+    let spec = Spec {
+        elf: false,
+        encoding: Encoding::BaseRelative,
+        align: 8,
+        ..Spec::v7()
+    };
+    let b = build(&spec, &layout(spec.base + 0x100));
+    let k = Kallsyms::find_with_base(&b.image, spec.base).unwrap();
+    assert_eq!(k.evidence().mapping, vmlinuxkit::Mapping::Stored);
+    let out = rebuild_elf(&k, &options()).unwrap();
+    let elf = Vmlinux::parse(&out).unwrap();
+    assert_eq!(elf.link_base().unwrap().vaddr, spec.base);
+    assert_eq!(elf.entry(), spec.base + 0x100);
+}
+
 #[test]
 fn rebuild_from_kallsyms_hostile() {
     let spec = Spec::v7();

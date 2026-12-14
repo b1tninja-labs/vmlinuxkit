@@ -599,6 +599,89 @@ fn kallsyms_power_of_two_align() {
     }
 }
 
+/// Up to v4.20 a 32-bit kernel on arm, MIPS or PowerPC pads `relative_base` to 16 bytes, so eight bytes there
+/// read as a pointer too. The image is 32-bit all the same, whatever its byte order and with or without a base.
+#[test]
+fn kallsyms_padded_relative_base_width() {
+    for big_endian in [false, true] {
+        for text in [0x8000_0000u64, 0xc000_8000, 0xc100_0aa0] {
+            for align in [16, 256] {
+                let spec = Spec {
+                    order: Order::AddressesFirst,
+                    encoding: Encoding::BaseRelative,
+                    seqs: false,
+                    pointer: 4,
+                    elf: false,
+                    big_endian,
+                    align,
+                    base: text,
+                    ..Spec::v7()
+                };
+                for count in [608, 609] {
+                    let b = build(&spec, &short_names(count, text, false));
+                    let what = format!("big {big_endian} text {text:#x} align {align} n {count}");
+                    for k in [
+                        Kallsyms::find(&b.image),
+                        Kallsyms::find_with_base(&b.image, text),
+                    ] {
+                        let k = k.unwrap_or_else(|e| panic!("{what}: {e}"));
+                        assert_eq!(k.evidence().pointer_bytes, 4, "{what}");
+                        assert_eq!(k.evidence().relative_base, Some(text), "{what}");
+                        check(&what, &b, &k);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A 64-bit big-endian table with an even count also reads as a 32-bit one shifted by one entry, whose last
+/// offset is the high half of `relative_base`. A 32-bit address cannot pass the top of the address space.
+#[test]
+fn kallsyms_shifted_narrow_reading() {
+    let text = 0xffff_ffff_8100_0000;
+    let spec = Spec {
+        order: Order::AddressesFirst,
+        encoding: Encoding::BaseRelative,
+        seqs: false,
+        big_endian: true,
+        elf: false,
+        align: 8,
+        ..Spec::v7()
+    };
+    for count in [608, 609] {
+        let b = build(&spec, &short_names(count, text, false));
+        let k = found(&b);
+        assert_eq!(k.evidence().pointer_bytes, 8, "{count}");
+        check("shifted", &b, &k);
+    }
+}
+
+/// A 64-bit big-endian PowerPC kernel is linked at 0xc000000000000000, whose low half is zero as padding is.
+/// Its raw image must not be reported as the 32-bit kernel at 0xc0000000 that the same bytes could be.
+#[test]
+fn kallsyms_powerpc64_base_is_not_padding() {
+    let text = 0xc000_0000_0000_0000;
+    let spec = Spec {
+        order: Order::AddressesFirst,
+        encoding: Encoding::BaseRelative,
+        seqs: false,
+        big_endian: true,
+        elf: false,
+        align: 256,
+        base: text,
+        ..Spec::v7()
+    };
+    let b = build(&spec, &short_names(608, text, false));
+    assert_eq!(
+        Kallsyms::find(&b.image).unwrap_err(),
+        KallsymsError::Ambiguous { symbols: 628 }
+    );
+    // A 64-bit ELF file says which it is.
+    let b = build(&Spec { elf: true, ..spec }, &short_names(608, text, false));
+    check("elf", &b, &found(&b));
+}
+
 /// `_text` off a page boundary: the per-CPU reading of a base-relative table starts at 0, which looks more
 /// aligned than the truth.
 #[test]
@@ -637,16 +720,60 @@ fn kallsyms_unaligned_text() {
     };
     let b = build(&spec, &symbols(700, 0x8000_0400, false));
     check("v6.15 32-bit raw", &b, &found(&b));
-    // Without a name index or a base, a raw image of this kind has two readings, and says so.
+    // Without a name index or a base, the per-CPU reading of such a 64-bit image does not outrank the truth.
     let spec = Spec {
         elf: false,
         base: text,
         ..older
     };
     let b = build(&spec, &short_names(700, text, false));
-    match Kallsyms::find(&b.image) {
-        Ok(k) => check("v4.20 raw", &b, &k),
-        Err(e) => assert_eq!(e, KallsymsError::Ambiguous { symbols: 720 }),
+    check("v4.20 raw", &b, &found(&b));
+}
+
+/// Without every symbol in the table (`CONFIG_KALLSYMS_ALL` off) the first one need not be on a page boundary.
+/// The offsets of a base-relative table then also read as 32-bit absolute addresses rising from 0, which no
+/// 32-bit kernel writes: a raw image needs no base for that.
+#[test]
+fn kallsyms_raw_offsets_are_not_addresses() {
+    let v6 = Spec {
+        encoding: Encoding::BaseRelative,
+        elf: false,
+        ..Spec::v7()
+    };
+    let narrow = Spec {
+        pointer: 4,
+        align: 4,
+        ..v6
+    };
+    let wide = Spec { align: 8, ..v6 };
+    for (name, spec, text) in [
+        ("v6.15 32-bit", narrow, 0xc000_8240),
+        (
+            "v6.2 32-bit",
+            Spec {
+                order: Order::AddressesFirst,
+                ..narrow
+            },
+            0xc000_8240,
+        ),
+        ("v6.15 64-bit", wide, 0xffff_ffff_8100_07c0),
+        (
+            "v6.2 64-bit",
+            Spec {
+                order: Order::AddressesFirst,
+                ..wide
+            },
+            0xffff_ffff_8100_07c0,
+        ),
+    ] {
+        let spec = Spec { base: text, ..spec };
+        for count in [600, 601] {
+            let b = build(&spec, &symbols(count, text, false));
+            let k = Kallsyms::find(&b.image).unwrap_or_else(|e| panic!("{name} {count}: {e}"));
+            assert_eq!(k.evidence().encoding, E::BaseRelative, "{name}");
+            assert_eq!(usize::from(k.evidence().pointer_bytes), spec.pointer);
+            check(name, &b, &k);
+        }
     }
 }
 

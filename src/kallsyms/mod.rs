@@ -347,6 +347,9 @@ pub struct Kallsyms<'a> {
     table: AddressTable,
     offsets: TableOffsets,
     evidence: Evidence,
+    /// The base the caller gave.
+    #[cfg(feature = "alloc")]
+    base: Option<u64>,
 }
 
 impl fmt::Debug for Kallsyms<'_> {
@@ -371,7 +374,8 @@ impl<'a> Kallsyms<'a> {
     }
 
     /// As [`Kallsyms::find`], with the address of the first byte of a raw image. It places place-relative
-    /// tables (v7.0 on) and is ignored for an ELF image and for tables that store addresses.
+    /// tables (v7.0 on) and does not change the symbol addresses of tables that store them; rebuilding an ELF
+    /// file puts the image's bytes there. It is ignored for an ELF image.
     ///
     /// # Errors
     ///
@@ -386,14 +390,13 @@ impl<'a> Kallsyms<'a> {
         self.image
     }
 
-    /// The address of the image's first byte, when the addresses were placed from it: the caller's base, or 0 for
-    /// image-relative addresses.
+    /// The address of a raw image's first byte, when it is known: the caller's base, or 0 for image-relative
+    /// addresses.
     #[cfg(feature = "alloc")]
     pub(crate) const fn image_base(&self) -> Option<u64> {
-        match (self.evidence.mapping, self.table) {
-            (Mapping::CallerBase, AddressTable::Place { delta, .. }) => Some(delta),
-            (Mapping::ImageRelative, _) => Some(0),
-            _ => None,
+        match self.evidence.mapping {
+            Mapping::ImageRelative => Some(0),
+            _ => self.base,
         }
     }
 

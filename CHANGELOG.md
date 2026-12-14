@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+Fixes to symbol recovery since 0.2.0, found by a review:
+
+- A raw 32-bit image whose `relative_base` is padded to 16 bytes (arm, MIPS and PowerPC up to v4.20) was reported
+  with 8-byte pointers when little-endian, so the command searched its exports as a 64-bit image and `rebuild_elf`
+  wrote a 64-bit file. Big-endian, it was `Ambiguous`, or for some link addresses reported with wrong 64-bit
+  addresses.
+- A raw image of a 32-bit kernel, or of a 64-bit one up to v6.19, whose first symbol is not on a page boundary was
+  `Ambiguous` because its offsets also read as 32-bit absolute addresses from 0. A 64-bit big-endian image could be
+  `Ambiguous` against a 32-bit reading shifted by one entry.
+- `rebuild_elf` ignored the base given to `find_with_base` for a table that stores addresses, and put a raw image's
+  bytes at `_text` instead.
+- `Ksymtab::search` compared what lies beside the tables with every namespace once per candidate, outside its work
+  budget: minutes for a large hostile image. The comparison is now one pass.
+
 ## 0.2.0 (2026-12-13)
 
 Changes that alter behaviour since 0.1.0:
