@@ -4,6 +4,7 @@
 mod agree;
 mod arm;
 mod arm64;
+mod base;
 mod bytes;
 mod crc32;
 mod decompress;
@@ -42,6 +43,7 @@ mod zstd;
 pub use agree::{Agreement, VersionAgreement, version_agreement};
 pub use arm::{AppendedDtb, ArmEra, ArmZImage, arm_inflated_size};
 pub use arm64::{Arm64Header, PageSize};
+pub use base::{BaseMethod, DEFAULT_BASES, DefaultBase, KernelBase};
 pub use bytes::Endian;
 pub use crc32::{Crc32, crc32};
 pub use decompress::{DecompressError, Decompressor, Output, PayloadError, decompress_into};

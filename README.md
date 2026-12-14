@@ -27,6 +27,7 @@ On main and not released yet:
 
 - `identify` reports a 32-bit ARM `zImage` and an EFI zboot image; the `LoongArch` header is read.
 - `vmlinux` section headers and symbol table; the arm64 `Image` PE section table.
+- The link base of a kernel (`KernelBase::find`), with the route the answer came by; checked on real x86 kernels only.
 - A search of a stripped `vmlinux` or raw image for its `kallsyms` tables (`Kallsyms::find`), which reports what it saw
   (`Kallsyms::evidence`): it is a search, not a parse, and only the v7.0 layout has been checked against a `System.map`.
 - The exported symbol tables (`Ksymtab`), from section names or by a search; a searched result is evidence, not a parsed
