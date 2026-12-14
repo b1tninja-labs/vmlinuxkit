@@ -5,9 +5,10 @@ mod common;
 use common::{Bz, arm64, elf, put};
 use vmlinuxkit::{
     ArmZImage, Candidate, Compression, Crc32, DecompressError, Decompressor, Error, GzipHeader,
-    GzipMember, GzipTrailer, ImageClass, Kind, MAX_CANDIDATES, Output, Payload, PayloadError,
-    PayloadFormat, PayloadScan, X86Setup, ZstdFrameHeader, arm_inflated_size, crc32,
-    decompress_into, sniff_payload, validate_payload,
+    GzipMember, GzipTrailer, ImageClass, Kind, Lz4FrameHeader, Lz4LegacyBlock, Lz4LegacyBlocks,
+    LzmaHeader, MAX_CANDIDATES, Output, Payload, PayloadError, PayloadFormat, PayloadScan,
+    X86Setup, XzCheck, XzStream, XzStreamFooter, XzStreamHeader, ZstdFrameHeader,
+    arm_inflated_size, crc32, decompress_into, sniff_payload, validate_payload,
 };
 
 /// The simplest decompressor there is: it ignores the codec and treats everything after the two
@@ -850,6 +851,436 @@ fn payload_frame_zstd() {
     );
 }
 
+/// A whole stream from Python's `lzma` module (liblzma), an independent implementation:
+/// `lzma.compress(b"hello kernel " * 20, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC32)`.
+const XZ: [u8; 80] = [
+    0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x01, 0x69, 0x22, 0xde, 0x36, 0x02, 0x00, 0x21, 0x01,
+    0x16, 0x00, 0x00, 0x00, 0x74, 0x2f, 0xe5, 0xa3, 0xe0, 0x01, 0x03, 0x00, 0x13, 0x5d, 0x00, 0x34,
+    0x19, 0x49, 0xee, 0x8d, 0xe9, 0x14, 0x41, 0x3b, 0xdc, 0x24, 0xe4, 0xa2, 0xf0, 0x64, 0xc8, 0x10,
+    0x00, 0x00, 0x00, 0x00, 0x8d, 0x76, 0xac, 0x1f, 0x00, 0x01, 0x2b, 0x84, 0x02, 0x00, 0x00, 0x00,
+    0xf1, 0xff, 0x51, 0x40, 0x3e, 0x30, 0x0d, 0x8b, 0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x59, 0x5a,
+];
+
+/// The same module's stream of no bytes: a header, an 8-byte Index and a footer.
+const XZ_EMPTY: [u8; 32] = [
+    0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x01, 0x69, 0x22, 0xde, 0x36, 0x00, 0x00, 0x00, 0x00,
+    0x1c, 0xdf, 0x44, 0x21, 0x90, 0x42, 0x99, 0x0d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x59, 0x5a,
+];
+
+/// Header and footer of the first stream compressed with the other checks liblzma offers.
+type XzRow = (XzCheck, usize, [u8; 12], [u8; 12]);
+
 #[test]
-#[ignore = "payload.frame.others: not built (M3); blocked on a source (docs/sources.md)"]
+#[allow(clippy::too_many_lines)]
+fn payload_frame_xz() {
+    let rows: [XzRow; 3] = [
+        (
+            XzCheck::None,
+            0,
+            [
+                0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x00, 0xff, 0x12, 0xd9, 0x41,
+            ],
+            [
+                0xa8, 0x00, 0x0a, 0xfc, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x59, 0x5a,
+            ],
+        ),
+        (
+            XzCheck::Crc64,
+            8,
+            [
+                0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x04, 0xe6, 0xd6, 0xb4, 0x46,
+            ],
+            [
+                0xb1, 0xc4, 0x67, 0xfb, 0x02, 0x00, 0x00, 0x00, 0x00, 0x04, 0x59, 0x5a,
+            ],
+        ),
+        (
+            XzCheck::Sha256,
+            32,
+            [
+                0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x0a, 0xe1, 0xfb, 0x0c, 0xa1,
+            ],
+            [
+                0xb6, 0xe9, 0xdf, 0x1c, 0x02, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x59, 0x5a,
+            ],
+        ),
+    ];
+    for (check, size, header, footer) in rows {
+        assert_eq!(XzStreamHeader::parse(&header), Ok(XzStreamHeader { check }));
+        let f = XzStreamFooter::parse_end(&footer).unwrap();
+        assert_eq!((f.check, f.index_size), (check, 12));
+        assert_eq!(check.size(), size);
+    }
+
+    let s = XzStream::parse(&XZ).unwrap();
+    assert_eq!(s.header.check, XzCheck::Crc32);
+    assert_eq!(s.footer.check, XzCheck::Crc32);
+    assert_eq!((s.header.check.id(), s.header.check.size()), (1, 4));
+    assert_eq!((s.footer.index_size, s.index_offset), (12, 80 - 12 - 12));
+    let e = XzStream::parse(&XZ_EMPTY).unwrap();
+    assert_eq!((e.footer.index_size, e.index_offset), (8, 12));
+    assert_eq!(XzStreamHeader::MAGIC, XZ[..6]);
+    assert_eq!(
+        vmlinuxkit::sniff_wrapper(&XzStreamHeader::MAGIC),
+        Some(Compression::Xz)
+    );
+
+    // Each damaged field, and what it is called.
+    let with = |at: usize, v: u8| {
+        let mut b = XZ;
+        b[at] = v;
+        XzStream::parse(&b)
+    };
+    for (at, &byte) in XZ.iter().enumerate().take(6) {
+        assert_eq!(with(at, byte ^ 1), Err(Error::BadMagic), "header {at}");
+    }
+    assert_eq!(with(78, b'y'), Err(Error::BadMagic));
+    assert_eq!(with(79, b'z'), Err(Error::BadMagic));
+    // A flag or CRC byte changed alone breaks the CRC.
+    for at in (6..12).chain(68..78) {
+        assert_eq!(with(at, XZ[at] ^ 0x10), Err(Error::Malformed), "byte {at}");
+    }
+    // The Index Indicator is 0.
+    assert_eq!(with(56, 1), Err(Error::Malformed));
+
+    // Reserved flags under a correct CRC are a newer format, not damage (section 2.1.1.3).
+    for flags in [[1u8, 1], [0, 0x11], [0, 0x80]] {
+        let mut h = XZ_EMPTY;
+        h[6..8].copy_from_slice(&flags);
+        h[8..12].copy_from_slice(&crc32(&flags).to_le_bytes());
+        assert_eq!(XzStreamHeader::parse(&h), Err(Error::Unsupported));
+        h[28..30].copy_from_slice(&flags);
+        let c = crc32(&h[24..30]).to_le_bytes();
+        h[20..24].copy_from_slice(&c);
+        assert_eq!(XzStreamFooter::parse_end(&h), Err(Error::Unsupported));
+    }
+    // A reserved Check ID is allowed and has a size.
+    for (id, size) in [
+        (2, 4),
+        (3, 4),
+        (5, 8),
+        (9, 16),
+        (0x0c, 32),
+        (0x0d, 64),
+        (0x0f, 64),
+    ] {
+        let mut h = [0u8; 12];
+        h[..6].copy_from_slice(&XzStreamHeader::MAGIC);
+        h[7] = id;
+        h[8..].copy_from_slice(&crc32(&[0, id]).to_le_bytes());
+        let c = XzStreamHeader::parse(&h).unwrap().check;
+        assert_eq!((c, c.id(), c.size()), (XzCheck::Reserved(id), id, size));
+    }
+
+    // The footer's flags must repeat the header's, even when both are sound.
+    let mut b = XZ;
+    b[68..].copy_from_slice(&rows[1].3);
+    assert_eq!(XzStream::parse(&b), Err(Error::Malformed));
+
+    // A Backward Size that does not fit, with a correct CRC: one step too far is already refused.
+    for stored in [(80 - 24) / 4, 0x0100_0000, u32::MAX] {
+        let mut b = XZ;
+        b[72..76].copy_from_slice(&stored.to_le_bytes());
+        let c = crc32(&b[72..78]).to_le_bytes();
+        b[68..72].copy_from_slice(&c);
+        assert_eq!(XzStream::parse(&b), Err(Error::OutOfRange), "{stored}");
+        assert_eq!(
+            XzStreamFooter::parse_end(&b).unwrap().index_size,
+            (u64::from(stored) + 1) * 4
+        );
+    }
+
+    // Stream Padding is the caller's to remove, and a length that is not a multiple of 4 is wrong.
+    let mut b = XZ.to_vec();
+    b.extend_from_slice(&[0; 4]);
+    assert_eq!(XzStream::parse(&b), Err(Error::BadMagic));
+    b.truncate(81);
+    assert_eq!(XzStream::parse(&b), Err(Error::Malformed));
+
+    // Every prefix is refused and none panics.
+    for n in 0..XZ.len() {
+        assert!(XzStream::parse(&XZ[..n]).is_err(), "prefix {n}");
+    }
+    for n in 0..12 {
+        assert_eq!(XzStreamHeader::parse(&XZ[..n]), Err(Error::Truncated));
+        assert_eq!(XzStreamFooter::parse_end(&XZ[..n]), Err(Error::Truncated));
+    }
+}
+
+#[test]
+fn payload_frame_lzma() {
+    // The first 13 bytes of `lzma.compress(data, format=lzma.FORMAT_ALONE, filters=[..])` (liblzma)
+    // for the filter settings named: (properties, dictionary size), (lc, lp, pb).
+    let rows: [(u8, u32, (u8, u8, u8)); 4] = [
+        (0x5d, 1 << 23, (3, 0, 2)),
+        (0x12, 1 << 16, (0, 2, 0)),
+        (0xb8, 3 << 19, (4, 0, 4)),
+        (0x37, 4096, (1, 1, 1)),
+    ];
+    for (prop, dict, (lc, lp, pb)) in rows {
+        let mut h = vec![prop];
+        h.extend_from_slice(&dict.to_le_bytes());
+        h.extend_from_slice(&[0xff; 8]);
+        assert_eq!(
+            LzmaHeader::parse(&h),
+            Ok(LzmaHeader {
+                lc,
+                lp,
+                pb,
+                dictionary_size: dict,
+                uncompressed_size: None,
+            })
+        );
+        for n in 0..LzmaHeader::LEN {
+            assert_eq!(LzmaHeader::parse(&h[..n]), Err(Error::Truncated));
+        }
+    }
+    // A stated size is little-endian; only all ones means unknown.
+    let h = [0x5d, 0, 0, 0x80, 0, 8, 7, 6, 5, 4, 3, 2, 1];
+    let p = LzmaHeader::parse(&h).unwrap();
+    assert_eq!(p.dictionary_size, 0x0080_0000);
+    assert_eq!(p.uncompressed_size, Some(0x0102_0304_0506_0708));
+    let h = [
+        0x5d, 0, 0, 0x80, 0, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    ];
+    assert_eq!(
+        LzmaHeader::parse(&h).unwrap().uncompressed_size,
+        Some(u64::MAX - 1)
+    );
+    // Every Properties byte: up to 224 it decodes back through the formula, above it is refused.
+    for prop in 0..=u8::MAX {
+        let mut h = [0u8; 13];
+        h[0] = prop;
+        let r = LzmaHeader::parse(&h);
+        if prop > 224 {
+            assert_eq!(r, Err(Error::Malformed), "{prop}");
+        } else {
+            let p = r.unwrap();
+            assert!(p.lc <= 8 && p.lp <= 4 && p.pb <= 4, "{prop}");
+            assert_eq!(
+                (u32::from(p.pb) * 5 + u32::from(p.lp)) * 9 + u32::from(p.lc),
+                u32::from(prop)
+            );
+        }
+    }
+}
+
+/// FLG, BD, content size, header checksum, then the fields the row expects.
+type Lz4Row = (&'static [u8], bool, bool, bool, Option<u64>, u32, u8);
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn payload_frame_lz4() {
+    // Headers written by liblz4 1.9.4 (python-lz4 4.4.5 `lz4.frame.compress`), an independent
+    // implementation: bytes after the magic, independent, block checksum, content checksum, size,
+    // block maximum, header checksum byte.
+    let rows: [Lz4Row; 7] = [
+        (
+            &[0x68, 0x40, 0x04, 0x01, 0, 0, 0, 0, 0, 0, 0xf7],
+            true,
+            false,
+            false,
+            Some(260),
+            1 << 16,
+            0xf7,
+        ),
+        (&[0x64, 0x40, 0xa7], true, false, true, None, 1 << 16, 0xa7),
+        (
+            &[0x78, 0x40, 0x04, 0x01, 0, 0, 0, 0, 0, 0, 0x79],
+            true,
+            true,
+            false,
+            Some(260),
+            1 << 16,
+            0x79,
+        ),
+        (
+            &[0x7c, 0x40, 0x04, 0x01, 0, 0, 0, 0, 0, 0, 0x8e],
+            true,
+            true,
+            true,
+            Some(260),
+            1 << 16,
+            0x8e,
+        ),
+        (
+            &[0x40, 0x50, 0x77],
+            false,
+            false,
+            false,
+            None,
+            1 << 18,
+            0x77,
+        ),
+        (
+            &[0x78, 0x60, 0x80, 0x58, 0x4f, 0, 0, 0, 0, 0, 0x40],
+            true,
+            true,
+            false,
+            Some(5_200_000),
+            1 << 20,
+            0x40,
+        ),
+        (
+            &[0x4c, 0x70, 0x80, 0x58, 0x4f, 0, 0, 0, 0, 0, 0x2f],
+            false,
+            false,
+            true,
+            Some(5_200_000),
+            1 << 22,
+            0x2f,
+        ),
+    ];
+    for (desc, independent, block_sum, content_sum, size, max, hc) in rows {
+        let mut f = Lz4FrameHeader::MAGIC.to_vec();
+        f.extend_from_slice(desc);
+        f.extend_from_slice(&[0; 4]);
+        assert_eq!(
+            Lz4FrameHeader::parse(&f),
+            Ok(Lz4FrameHeader {
+                block_independent: independent,
+                block_checksum: block_sum,
+                content_checksum: content_sum,
+                content_size: size,
+                dictionary_id: None,
+                block_max_size: max,
+                header_checksum: hc,
+                data_offset: 4 + desc.len(),
+            }),
+            "{desc:02x?}"
+        );
+        for n in 0..4 + desc.len() {
+            assert_eq!(Lz4FrameHeader::parse(&f[..n]), Err(Error::Truncated));
+        }
+    }
+    assert_eq!(Lz4FrameHeader::MAGIC, [0x04, 0x22, 0x4d, 0x18]);
+
+    // A dictionary id follows the content size (typed from section 1.5; liblz4's Python binding
+    // cannot write one).
+    let mut f = vec![0x04, 0x22, 0x4d, 0x18, 0x69, 0x40];
+    f.extend_from_slice(&u64::MAX.to_le_bytes());
+    f.extend_from_slice(&0x1234_5678u32.to_le_bytes());
+    f.push(0xaa);
+    let h = Lz4FrameHeader::parse(&f).unwrap();
+    assert_eq!(h.content_size, Some(u64::MAX));
+    assert_eq!(h.dictionary_id, Some(0x1234_5678));
+    assert_eq!((h.header_checksum, h.data_offset), (0xaa, 19));
+    let f = [0x04, 0x22, 0x4d, 0x18, 0x41, 0x40, 1, 2, 3, 4, 0xbb];
+    let h = Lz4FrameHeader::parse(&f).unwrap();
+    assert_eq!((h.content_size, h.dictionary_id), (None, Some(0x0403_0201)));
+    assert_eq!(h.data_offset, 11);
+
+    let head = |flg: u8, bd: u8| Lz4FrameHeader::parse(&[0x04, 0x22, 0x4d, 0x18, flg, bd, 0]);
+    for flg in [0x00u8, 0x80, 0xc0] {
+        assert_eq!(head(flg, 0x40), Err(Error::Unsupported), "{flg:#x}");
+    }
+    assert_eq!(head(0x42, 0x40), Err(Error::Malformed));
+    for bd in [0x00u8, 0x30, 0xc0, 0x41, 0x48] {
+        assert_eq!(head(0x40, bd), Err(Error::Malformed), "{bd:#x}");
+    }
+    // Neither the legacy magic nor a skippable frame's is this frame.
+    for magic in [[0x02, 0x21, 0x4c, 0x18], [0x50, 0x2a, 0x4d, 0x18]] {
+        let mut f = magic.to_vec();
+        f.extend_from_slice(&[0x40, 0x40, 0]);
+        assert_eq!(Lz4FrameHeader::parse(&f), Err(Error::BadMagic));
+    }
+}
+
+/// A legacy frame typed from section 1.8 around two blocks that liblz4 1.9.4 compressed
+/// (`lz4.block.compress(.., store_size=False)` of `b"abc" * 10` and `b"A" * 100`).
+fn lz4_legacy() -> Vec<u8> {
+    let a = [
+        0x3f, 0x61, 0x62, 0x63, 0x03, 0x00, 0x03, 0x50, 0x62, 0x63, 0x61, 0x62, 0x63,
+    ];
+    let b = [
+        0x1f, 0x41, 0x01, 0x00, 0x4b, 0x50, 0x41, 0x41, 0x41, 0x41, 0x41,
+    ];
+    let mut f = vec![0x02, 0x21, 0x4c, 0x18, 13, 0, 0, 0];
+    f.extend_from_slice(&a);
+    f.extend_from_slice(&[11, 0, 0, 0]);
+    f.extend_from_slice(&b);
+    f
+}
+
+fn lz4_walk(d: &[u8]) -> (Vec<Result<Lz4LegacyBlock, Error>>, Option<usize>) {
+    let mut it = Lz4LegacyBlocks::parse(d).unwrap();
+    // Every block costs at least 5 bytes, so the walk is bounded by the input.
+    let all: Vec<_> = it.by_ref().take(d.len() + 1).collect();
+    assert!(all.len() <= d.len() / 4);
+    assert_eq!(it.next(), None);
+    (all, it.next_frame())
+}
+
+#[test]
+fn payload_frame_lz4_legacy() {
+    let f = lz4_legacy();
+    let two = [
+        Ok(Lz4LegacyBlock {
+            offset: 8,
+            length: 13,
+        }),
+        Ok(Lz4LegacyBlock {
+            offset: 25,
+            length: 11,
+        }),
+    ];
+    assert_eq!(lz4_walk(&f), (two.to_vec(), None));
+    assert_eq!(Lz4LegacyBlocks::MAGIC, [0x02, 0x21, 0x4c, 0x18]);
+    assert_eq!(
+        vmlinuxkit::sniff_wrapper(&Lz4LegacyBlocks::MAGIC),
+        Some(Compression::Lz4)
+    );
+    // A frame with no block is complete.
+    assert_eq!(lz4_walk(&f[..4]), (vec![], None));
+
+    // A following frame's magic ends this one: legacy, current, and both ends of the skippable range.
+    for magic in [0x184C_2102u32, 0x184D_2204, 0x184D_2A50, 0x184D_2A5F] {
+        let mut g = f.clone();
+        g.extend_from_slice(&magic.to_le_bytes());
+        g.extend_from_slice(&[0; 3]);
+        assert_eq!(lz4_walk(&g), (two.to_vec(), Some(f.len())), "{magic:#x}");
+    }
+    // The words next to them are sizes, and these do not fit: one error, then nothing.
+    for word in [0x184D_2A4Fu32, 0x184D_2A60, 0x184D_2203, u32::MAX, 1] {
+        let mut g = f.clone();
+        g.extend_from_slice(&word.to_le_bytes());
+        let mut want = two.to_vec();
+        want.push(Err(Error::Truncated));
+        assert_eq!(lz4_walk(&g), (want, None), "{word:#x}");
+    }
+    // A block that fills the input to the last byte is fine; a zero size is not.
+    let mut g = f.clone();
+    g.extend_from_slice(&[1, 0, 0, 0, 0]);
+    assert_eq!(lz4_walk(&g).0.len(), 3);
+    assert!(lz4_walk(&g).0.iter().all(Result::is_ok));
+    let mut g = f.clone();
+    g.extend_from_slice(&[0, 0, 0, 0, 0]);
+    assert_eq!(lz4_walk(&g).0[2..], [Err(Error::Malformed)]);
+
+    // Every cut: whole blocks come through, a cut inside one is Truncated, none panics.
+    for n in 4..f.len() {
+        let (got, next) = lz4_walk(&f[..n]);
+        let whole = usize::from(n >= 21);
+        assert_eq!(got[..whole], two[..whole]);
+        if n == 4 || n == 21 {
+            assert_eq!(got.len(), whole, "cut {n}");
+        } else {
+            assert_eq!(got[whole..], [Err(Error::Truncated)], "cut {n}");
+        }
+        assert_eq!(next, None);
+    }
+    for n in 0..4 {
+        assert_eq!(
+            Lz4LegacyBlocks::parse(&f[..n]).map(|_| ()),
+            Err(Error::Truncated)
+        );
+    }
+    assert_eq!(
+        Lz4LegacyBlocks::parse(&Lz4FrameHeader::MAGIC).map(|_| ()),
+        Err(Error::BadMagic)
+    );
+}
+
+#[test]
+#[ignore = "payload.frame.others: bzip2 and lzo not built (M3); blocked on a source (docs/sources.md)"]
 fn payload_frame_others() {}

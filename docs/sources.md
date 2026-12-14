@@ -60,7 +60,8 @@ every corpus found nothing. Nothing here quotes a specification. Layout facts li
 | gzip, RFC 1952 | gzip member header and trailer, CRC-32 | **in primarysource** `RFC1952` (current). §8 read (CRC-32, polynomial 0xedb88320). §2.3.1 located |
 | zlib RFC 1950, DEFLATE RFC 1951 | inflate seam, ikconfig | **in primarysource** `RFC1950`, `RFC1951` (current; RFC 1951 has 2 errata on file, 0 verified). Info read only |
 | Zstandard RFC 8878 | zstd frame header | **in primarysource** `RFC8878` (current; obsoletes RFC 8478; updated by RFC 9659; **3 verified errata, run `rfc_errata` before use**) |
-| xz file format, LZMA, bzip2, LZ4 frame and legacy frame, LZO | frame headers and signature rows | **not found** in any corpus. No URL is given here because none was verified. A web fetch is a collection item below |
+| xz file format, LZMA, LZ4 frame and legacy frame | frame headers | **in primarysource** `compfmt` (xz file format and `.lzma`, xz v5.8.5; LZ4 frame and block format, lz4 v1.10.0): see "Frame headers from compfmt" |
+| bzip2, LZO | frame headers and signature rows | **not found**: no bzip2 text; for LZO only the kernel's `staging/lzo` note on the raw instruction stream (`kerneldocs`), which says it is not a specification and does not describe the `lzop` file header |
 | XPRESS, LZNT1 | none (Windows formats, not used by Linux kernels) | **in primarysource** (openspecs) [MS-XCA] §2.1 to §2.5; outline read only |
 | CRC-32 (uImage `ih_hcrc`/`ih_dcrc`, gzip) | `payload.crc32` | **in primarysource** RFC 1952 §8. RFC 3961 §6.1.3 is a Kerberos variant: do not use |
 | SHA-1, SHA-256 (FIT hashes) | `fit.hash` | **in primarysource** `fips180-4§6.1`, `§6.2`, `§5.3.3`; MD5 not checked |
@@ -353,6 +354,30 @@ read in full, not through a summarising fetcher; read to understand, nothing cop
   image: four `PT_LOAD` segments, the second-to-last linked at virtual address 0 (the per-CPU segment of an x86-64 SMP
   kernel, consistent with `facts-kallsyms` section 6), which is why the link base is the lowest *executable* load, here
   `0xffffffff81000000` over `0x1000000`.
+
+## Frame headers from compfmt (2026-12-13)
+
+For `payload.frame.xz`, `payload.frame.lzma`, `payload.frame.lz4` and `payload.frame.lz4-legacy`. Read with
+`primarysource compfmt read` (the collection postdates the "not found" entries of the M0 search).
+
+- **xz** (`compfmt:xz-file-format@4ff438ec456a`, xz v5.8.5): §1.2 (little-endian), §2 and §2.1 (Stream sizes are multiples
+  of four), §2.1.1 (Stream Header: magic, Stream Flags, check ids and sizes, reserved bits, CRC32), §2.1.2 (Stream Footer:
+  CRC32 over Backward Size and Flags, `(stored + 1) * 4`, matching flags, `YZ`), §2.2 (Stream Padding), §4.1 (Index
+  Indicator 0x00), §6 (CRC32 polynomial 0xEDB88320, the same computation as `payload.crc32`).
+- **.lzma** (`compfmt:lzma-file-format@4ff438ec456a`): §1.1 to §1.1.3 (13 bytes; Properties limit and formula, dictionary
+  size, all-ones uncompressed size). The reader applies no tool's extra limits (XZ Utils' `lc + lp <= 4` or 256 GiB rule).
+- **LZ4** (`compfmt:lz4_Frame_format@ebb370ca83af`, lz4 v1.10.0): §1.4, §1.5 (descriptor), §1.6 (read for context), §1.7
+  (skippable magics), §1.8 (legacy frame). `compfmt:lz4_Block_format@ebb370ca83af§1.2`: an empty input is one zero token,
+  so a compressed size of zero is refused.
+- Test bytes for xz and `.lzma` come from Python's `lzma` module (liblzma); LZ4 frame headers and the two legacy blocks
+  from python-lz4 4.4.5 (liblz4 1.9.4). The legacy framing and the dictionary-id descriptor are typed from the text.
+- **Not covered:** the LZ4 header checksum is a byte of xxHash-32, which the LZ4 text only links to (no xxHash
+  specification is held), so it is not verified. bzip2 has no text. `kerneldocs:staging/lzo` describes the raw LZO1X
+  instruction stream, says it is not a specification, and says nothing about the `89 4C 5A` `lzop` header.
+  `kerneldocs` has nothing on the LZ4 legacy frame beyond the x86 magic number.
+- **Not read:** whether the kernel build appends bytes after an xz, lzma or lz4 payload. `XzStream::parse` and
+  `Lz4LegacyBlocks` expect the stream alone, so a payload range that carries a trailer is refused (xz) or ends in one
+  error after the blocks (lz4). A real kernel of each format (R2) would settle it.
 
 ## Not read yet
 

@@ -17,4 +17,6 @@
   `PT_NOTE` notes, with the Linux build salt, GNU build-id and Xen PVH notes decoded). The command prints the x86 loader, EFI
   handover and `kernel_info`, the PE section names, the RISC-V, devicetree and uImage headers, and for a `vmlinux` its link
   base, segments, notes and banner.
+- Frame headers without decompression: xz Stream Header and Footer (`XzStream`), the `.lzma` header (`LzmaHeader`), the
+  LZ4 frame descriptor (`Lz4FrameHeader`) and the LZ4 legacy block chain (`Lz4LegacyBlocks`). bzip2 and lzo are not read.
 - Nothing is published; `publish = false`.
