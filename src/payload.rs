@@ -1,3 +1,6 @@
+/// The bytes of the uncompressed size that the kernel build appends to a stream other than gzip.
+pub(crate) const SIZE_TRAILER: usize = 4;
+
 /// A compression format a kernel payload or wrapper can be in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -35,7 +38,7 @@ pub enum PayloadFormat {
 pub struct Payload {
     /// File offset of the first payload byte.
     pub offset: usize,
-    /// Length in bytes, from the header.
+    /// Length of the stream in bytes: from the header, less the appended size (see [`Payload::size_trailer`]).
     pub length: usize,
     /// Format named by the leading bytes.
     pub format: PayloadFormat,

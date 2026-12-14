@@ -525,9 +525,8 @@ For `payload.frame.xz`, `payload.frame.lzma`, `payload.frame.lz4` and `payload.f
   specification is held), so it is not verified. bzip2 has no text. `kerneldocs:staging/lzo` describes the raw LZO1X
   instruction stream, says it is not a specification, and says nothing about the `89 4C 5A` `lzop` header.
   `kerneldocs` has nothing on the LZ4 legacy frame beyond the x86 magic number.
-- **Not read:** whether the kernel build appends bytes after an xz, lzma or lz4 payload. `XzStream::parse` and
-  `Lz4LegacyBlocks` expect the stream alone, so a payload range that carries a trailer is refused (xz) or ends in one
-  error after the blocks (lz4). A real kernel of each format (R2) would settle it.
+- **Appended size** (read later, see "Review fixes"): the kernel build appends four bytes after every stream but gzip,
+  so the payload range the crate hands out leaves them off. No real kernel in one of those formats has been read (R2).
 
 ## Review fixes (2026-12-13)
 
@@ -538,6 +537,14 @@ Read as files fetched at pinned tags; none is copied into the crate.
   up to 4; then the `data` property. `tools/fit_image.c` writes `data-position` when `mkimage` is given an external offset
   (`-p`), as `external_offset + ` the image's place in the data. The tool's own import step prefers `data-offset` when a
   node has both; the crate follows the boot code.
+- **The size after an x86 payload** (kernel v6.12, `arch/x86/boot/compressed/Makefile`, `scripts/Makefile.lib`,
+  `arch/x86/boot/compressed/mkpiggy.c`, `arch/x86/boot/header.S`): `vmlinux.bin` is compressed with `bzip2_with_size`,
+  `lzma_with_size`, `xzkern_with_size`, `lzo_with_size`, `lz4_with_size` or `zstd22_with_size`, each the compressor's
+  output followed by `size_append`, the uncompressed size as a little-endian `u32`; gzip is plain `gzip`. `mkpiggy` takes
+  the whole file as `z_input_len` (and its last four bytes as the output length), and `header.S` writes that as
+  `payload_length`. So the stream is `payload_length - 4` bytes for every format but gzip.
+  `drivers/firmware/efi/libstub/Makefile.zboot` and `zboot-header.S` already subtract the four (`ZBOOT_SIZE_LEN`) from
+  the zboot header's payload size.
 
 ## Not read yet
 

@@ -4,6 +4,7 @@
 //! the output buffer.
 
 use crate::Error;
+use crate::bytes::u32_le;
 use crate::payload::{Compression, Payload, PayloadFormat};
 use crate::validate::{ValidateError, Validated, validate_payload};
 use crate::zstd::ZstdFrameHeader;
@@ -170,6 +171,22 @@ pub fn decompress_into<'b, D: Decompressor + ?Sized>(
 }
 
 impl Payload {
+    /// The uncompressed size that the kernel build appends after a stream: the little-endian `u32` that follows
+    /// this range in `image`. `None` for gzip, whose stream ends in its own size, for a payload that is not a
+    /// compressed stream, and when the four bytes are not inside `image`.
+    ///
+    /// Meant for a payload this crate located (an x86 `bzImage` or an EFI zboot image); for a range the caller
+    /// built it reads whatever follows. The value is the image's claim, not a checked fact.
+    #[must_use]
+    pub fn size_trailer(&self, image: &[u8]) -> Option<u32> {
+        match self.format {
+            PayloadFormat::Compressed(c) if c != Compression::Gzip => {
+                u32_le(image, self.offset.checked_add(self.length)?).ok()
+            }
+            _ => None,
+        }
+    }
+
     /// The payload bytes inside `image`.
     ///
     /// # Errors

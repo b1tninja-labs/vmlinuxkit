@@ -8,7 +8,7 @@ use vmlinuxkit::{
     GzipMember, GzipTrailer, ImageClass, Kind, Lz4FrameHeader, Lz4LegacyBlock, Lz4LegacyBlocks,
     LzmaHeader, MAX_CANDIDATES, Output, Payload, PayloadError, PayloadFormat, PayloadScan,
     X86Setup, XzCheck, XzStream, XzStreamFooter, XzStreamHeader, ZstdFrameHeader,
-    arm_inflated_size, crc32, decompress_into, sniff_payload, validate_payload,
+    arm_inflated_size, crc32, decompress_into, identify, sniff_payload, validate_payload,
 };
 
 /// The simplest decompressor there is: it ignores the codec and treats everything after the two
@@ -1284,3 +1284,73 @@ fn payload_frame_lz4_legacy() {
 #[test]
 #[ignore = "payload.frame.others: bzip2 and lzo not built (M3); blocked on a source (docs/sources.md)"]
 fn payload_frame_others() {}
+
+/// For every format but gzip the kernel build appends the uncompressed size as four little-endian bytes
+/// (`*_with_size` in `scripts/Makefile.lib`), and `payload_length` counts them. They are not part of the stream.
+#[test]
+fn payload_size_trailer() {
+    let with_size = |stream: &[u8]| {
+        let mut p = stream.to_vec();
+        p.extend_from_slice(&0x0012_3456u32.to_le_bytes());
+        p
+    };
+    for stream in [XZ.to_vec(), lz4_legacy()] {
+        let payload = with_size(&stream);
+        let img = Bz {
+            payload: &payload,
+            ..Bz::default()
+        }
+        .build();
+        let p = payload_of(&img);
+        assert_eq!(p.length, stream.len());
+        assert_eq!(p.bytes(&img).unwrap(), &stream[..]);
+        assert_eq!(p.size_trailer(&img), Some(0x0012_3456));
+        assert_eq!(identify(&img).payload, Some(p));
+        // The decompressor is handed the stream alone.
+        let mut dec = Stored::default();
+        p.decompress(&img, &mut dec, &mut vec![0u8; 0x1000], 0x1000)
+            .unwrap();
+        assert_eq!(dec.input, stream);
+    }
+    let img = Bz {
+        payload: &with_size(&XZ),
+        ..Bz::default()
+    }
+    .build();
+    assert!(XzStream::parse(payload_of(&img).bytes(&img).unwrap()).is_ok());
+    let img = Bz {
+        payload: &with_size(&lz4_legacy()),
+        ..Bz::default()
+    }
+    .build();
+    let blocks = Lz4LegacyBlocks::parse(payload_of(&img).bytes(&img).unwrap()).unwrap();
+    assert_eq!(blocks.map(Result::unwrap).count(), 2);
+    // The other formats the build appends to.
+    for magic in [
+        &b"BZh9"[..],
+        &[0x5d, 0, 0, 0],
+        &[0x89, 0x4c, 0x5a, 0],
+        &[0x28, 0xb5, 0x2f, 0xfd],
+    ] {
+        let payload = with_size(magic);
+        let img = Bz {
+            payload: &payload,
+            ..Bz::default()
+        }
+        .build();
+        let p = payload_of(&img);
+        assert_eq!(p.length, magic.len(), "{magic:?}");
+        assert_eq!(p.size_trailer(&img), Some(0x0012_3456), "{magic:?}");
+    }
+    // A gzip stream ends in its own size, and an ELF payload has none: nothing is cut off.
+    for payload in [gzip_member(), with_size(b"\x7fELF\x02\x01\x01\x00")] {
+        let img = Bz {
+            payload: &payload,
+            ..Bz::default()
+        }
+        .build();
+        let p = payload_of(&img);
+        assert_eq!(p.length, payload.len());
+        assert_eq!(p.size_trailer(&img), None);
+    }
+}

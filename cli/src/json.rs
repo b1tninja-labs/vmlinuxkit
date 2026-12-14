@@ -495,9 +495,12 @@ pub fn render_full(file: &str, r: &Report<'_>, data: &[u8]) -> String {
                 PayloadFormat::Elf => "elf",
                 PayloadFormat::Unknown | _ => "unknown",
             };
+            let trailer = p
+                .size_trailer(data)
+                .map_or_else(|| "null".to_string(), |v| v.to_string());
             let _ = write!(
                 o,
-                ",\"payload\":{{\"offset\":{},\"length\":{},\"format\":\"{fmt}\"}}",
+                ",\"payload\":{{\"offset\":{},\"length\":{},\"format\":\"{fmt}\",\"size_trailer\":{trailer}}}",
                 p.offset, p.length
             );
         }

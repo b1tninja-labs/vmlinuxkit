@@ -276,6 +276,9 @@ pub fn render_full(file: &str, r: &Report<'_>, data: &[u8]) -> String {
             p.offset,
             p.offset + p.length
         );
+        if let Some(n) = p.size_trailer(data) {
+            let _ = writeln!(o, "  uncompressed size the build appended: {n}");
+        }
     }
     more(&mut o, r, data, &extra);
     if let Some(e) = r.issue {
