@@ -3,10 +3,11 @@
 Written 2026-12-05 (M0). `vmlinuxkit` is a Rust library crate: a read-only, sans-I/O reader for Linux kernel images.
 `PLAN.md` holds the scope, `docs/sources.md` the source spine, and `docs/facts-boot.md`, `docs/facts-kallsyms.md` and
 `docs/facts-tools.md` the layout facts the rows cite. Rows are `Status | Obligation | Anchor | Test`, the grammar
-`projecthub sync` reads for Rust projects; the row id leads the Obligation cell and the milestone closes it. Nothing is
-built: every row is `[open]` and every named test is an `#[ignore]` stub under `tests/` whose reason names the row id.
-Stubs are filled in when the row is built and never deleted. A row becomes `[ok]` only when its tests exist, pass, and
-were shown to fail once when the behaviour was broken (mutation run, then reverted).
+`projecthub sync` reads for Rust projects; the row id leads the Obligation cell and the milestone closes it. A row is
+`[ok]` only when its tests exist, pass, and were shown to fail once when the behaviour was broken (mutation run, then
+reverted); an `[open]` row is not built, or not yet checked against the real input it names. An unbuilt row's test is an
+`#[ignore]` stub under `tests/` whose reason names the row id; stubs are filled in when the row is built and never
+deleted. 0.1.0 was published on 2026-12-05; `CHANGELOG.md` says which rows' work is in it.
 
 **Real kernel seen locally.** The owner's WSL2 kernel (`C:\Program Files\WSL\tools\kernel`, a 15.9 MB x86-64 bzImage,
 protocol 2.15, gzip payload, release 6.6.87.2) was read, never copied or committed, to check the first slice: the version
@@ -205,6 +206,8 @@ None were downloaded. Each is a file the owner supplies or approves downloading;
 
 ## What can be built next, and what cannot
 
+Written at M0; the Status column above is the current state, and much of the first list is built.
+
 - **Text only, buildable now (hand-built images from the recorded layouts):** `ident.kind`, `ident.report`, `ident.x86`,
   `ident.arm64`, `ident.riscv`, `ident.uimage`, `ident.fdt-fit`, `ident.wrapper`, `ident.hostile`, `x86.hdr.*`,
   `x86.kernel-info`, `x86.hostile`, `payload.locate`, `payload.sniff`, `payload.gzip-header`, `payload.crc32`,
@@ -238,9 +241,9 @@ uses `std`.
 
 **What is left, in order.**
 
-1. Load address and entry per kind in the output (x86 `code32_start`, arm64 effective text offset are in the library;
-   ELF entry is printed) and the version banner of a `vmlinux` (`meta.banner-find`, M6).
-2. RISC-V, FDT and uImage blocks, the x86 loader, EFI handover and `kernel_info`, the PE section names, and for an ELF `vmlinux` its link base, load segments, notes and banner are now in the output (the blocks the first slice did not have appear only when the image has them, so the first-slice output is unchanged). ARM zImage, FIT and UKI kinds as their library rows land (M7, M8).
+1. Load address and entry per kind in the output (x86 `code32_start` and the arm64 effective text offset are in the
+   library; ELF entry is printed).
+2. RISC-V, ARM zImage, zboot, FDT and uImage blocks, the x86 loader, EFI handover and `kernel_info`, the PE section names, and for an ELF `vmlinux` its link base, load segments, notes and banner are now in the output (the blocks the first slice did not have appear only when the image has them). FIT and UKI are named by `kind`; their images and sections are not listed yet.
 3. Recovery reports (`cli.recovery-report`, M4, M5): kallsyms symbol count, token table, offsets layout, base address;
    `__ksymtab`/`__kcrctab` counts and layout; as JSON and a text view, still read-only (no ELF writing in the MVP).
 4. `cli.heuristic-flag` (open; the banner block already carries `"method":"heuristic"`): every recovered table carries `method` (`header` for a documented field, `heuristic` for a search)

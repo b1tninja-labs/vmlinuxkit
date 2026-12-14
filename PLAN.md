@@ -1,6 +1,7 @@
 # vmlinuxkit plan
 
-Written 2026-12-05 at the owner's request. Nothing beyond the scaffold exists. The stack layout and layering rule are in
+Written 2026-12-05 at the owner's request, before any code; 0.1.0 was published that day. `ROADMAP.md` has the state of each
+obligation. The stack layout and layering rule are in
 `../diskkit/PLAN.md`.
 
 ## Scope
@@ -32,7 +33,8 @@ is the likely authority, not in the corpus today):
 
 ## Name
 
-The owner chose `vmlinuxkit` on 2026-12-05 (it was briefly called `kimgkit`). `publish = false` stays.
+The owner chose `vmlinuxkit` on 2026-12-05 (it was briefly called `kimgkit`). The crates were published as `vmlinuxkit` and `vmlinuxkit-cli` 0.1.0
+on 2026-12-05 by the owner's decision.
 
 ## Owner decisions
 
