@@ -64,8 +64,8 @@ pub use ikconfig::{
     config_heading, find_ikconfig, find_xz_streams,
 };
 pub use kallsyms::{
-    AddressEncoding, Evidence, Kallsyms, KallsymsError, Layout, MAX_SYMBOLS, Mapping, Name,
-    SeqsCheck, Symbol, TableOffsets,
+    AddressEncoding, Evidence, Kallsyms, KallsymsError, Layout, MAX_SYMBOLS, MIN_SYMBOLS, Mapping,
+    Name, SeqsCheck, Symbol, TableOffsets,
 };
 pub use kernel_info::KernelInfo;
 pub use ksymtab::{

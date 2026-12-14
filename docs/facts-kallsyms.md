@@ -35,8 +35,12 @@ table size converges (v7.0 comment lines 224-262).
 | kallsyms_relative_base | pointer-size (`.quad`/`.long`) | 1 | `_text + k` (v4.6-v6.19 only) |
 | kallsyms_seqs_of_names | 3 bytes | N | name-sorted rank -> address-order index, 24-bit big-endian |
 
-Alignment: each table label preceded by `.balign 8` (64-bit, `PTR`=`.quad`) or `.balign 4` (32-bit) through
-v6.19; v7.0 uses `.balign 4` everywhere (relative_base gone). Endianness: assembler directives, so all
+Alignment: each table label is preceded by `.align 8` (64-bit, `PTR`=`.quad`) or `.align 4` (32-bit) through
+v4.20 (read at v4.5, v4.6, v4.19, v4.20), by `.balign 8` or `.balign 4` from v5.0 to v6.19, and by `.balign 4`
+everywhere from v7.0 (relative_base gone). GNU as reads `.align` as a byte count on x86 ELF, s390 and SPARC but as
+a power of two on arm and PowerPC among others (`sources.md`, "kallsyms review fixes"), so up to v4.20 the tables of
+a 64-bit arm64, PowerPC, MIPS or RISC-V kernel start on 256-byte boundaries, and those of 32-bit arm, PowerPC and
+MIPS on 16-byte ones. Endianness: assembler directives, so all
 multi-byte elements are target-endian (little on x86/arm64 LE; BE on e.g. s390/ppc BE). `seqs_of_names`
 and `names` are byte-level and endian-independent (seqs always hi, mid, lo = big-endian by construction).
 
@@ -206,10 +210,12 @@ v6.12 has only the four tables (normal, gpl). From v7.1 there are no `_gpl` tabl
 
 - kcrctab element = 4 bytes (`s32`, `.balign 4`), one per ksymtab entry, same order. Only present if MODVERSIONS.
 - <= v6.4: element is `.long __crc_<sym>` where `__crc_<sym>` is an absolute symbol (value = CRC) defined to the
-  linker by genksyms output (weak). With CONFIG_MODULE_REL_CRCS (selected by powerpc when MODVERSIONS; kbuild
-  infra 56067812d5b0, v4.10, to v5.18) element is `.long __crc_<sym> - .`, i.e. place-relative pointing at a place that
-  holds the value. x86/arm64 do not use REL_CRCS (no select found in their Kconfig at v5.4/v5.10/v6.4).
-- v5.19+: the word is a literal written from C (`export-internal.h`), and powerpc's relative form is gone.
+  linker by genksyms output (weak). With CONFIG_MODULE_REL_CRCS (kbuild infra 56067812d5b0, v4.10, to v5.18)
+  element is `.long __crc_<sym> - .`, i.e. place-relative pointing at a place that holds the value. It is selected,
+  with MODVERSIONS, by a relocatable powerpc kernel, by s390's `RELOCATABLE` from v5.2, and by User-Mode Linux
+  (`arch/um` `LD_SCRIPT_DYN`, an x86 image). x86 proper and arm64 do not use it (no select found in their Kconfig at
+  v5.4/v5.10/v6.4).
+- v5.19+: the word is a literal written from C (`export-internal.h`), and the relative form is gone.
 - v6.5+: `SYMBOL_CRC(sym, 0xXXXXXXXX, sec)` emitted by modpost (scripts/mod/modpost.c v6.12 line ~1815) puts the
   CRC literal directly into `___kcrctab[_gpl]+sym` as `.long`. So kcrctab holds the CRC value itself.
 - Module load compares the stored CRC against the importing module's `__versions` entry (`check_version`).

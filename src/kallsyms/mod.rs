@@ -15,6 +15,10 @@ use core::fmt;
 /// The most symbols a count field may name: `seqs_of_names` holds 24-bit indices.
 pub const MAX_SYMBOLS: u32 = 1 << 24;
 
+/// The fewest symbols the search accepts as a table. A kernel has thousands; a shorter run of records that
+/// agrees with a marker is chance.
+pub const MIN_SYMBOLS: u32 = 16;
+
 /// Why no `kallsyms` table was recovered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -30,6 +34,12 @@ pub enum KallsymsError {
     },
     /// The work budget, proportional to the image size, ran out before the search ended.
     Limit,
+    /// The names were recovered and two readings of the address table pass every check but give different
+    /// addresses, so neither is reported.
+    Ambiguous {
+        /// The number of symbols in the names table.
+        symbols: u32,
+    },
 }
 
 impl fmt::Display for KallsymsError {
@@ -44,6 +54,10 @@ impl fmt::Display for KallsymsError {
                 "{symbols} symbol names were found, but no address table that passes its rule"
             ),
             Self::Limit => f.write_str("the kallsyms search reached its work budget"),
+            Self::Ambiguous { symbols } => write!(
+                f,
+                "{symbols} symbol names were found, but more than one address table fits them"
+            ),
         }
     }
 }
@@ -161,6 +175,14 @@ impl<'a> Tokens<'a> {
     fn get(&self, code: u8) -> &'a [u8] {
         let at = usize::from(self.start[usize::from(code)]);
         &self.table[at..at + usize::from(self.len[usize::from(code)])]
+    }
+
+    /// The number of characters `codes` expand to.
+    fn expanded_len(&self, codes: &[u8]) -> usize {
+        codes
+            .iter()
+            .map(|&c| usize::from(self.len[usize::from(c)]))
+            .sum()
     }
 }
 

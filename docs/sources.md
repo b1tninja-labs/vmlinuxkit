@@ -404,7 +404,7 @@ nothing copied.
 | `struct kernel_symbol`: two fields to v5.3, three from v5.4; CRC slot is `.long __crc_<sym>`, or `__crc_<sym> - .` with `CONFIG_MODULE_REL_CRCS` | `include/linux/export.h` | v4.19, v5.3, v5.4 |
 | CRC written as a literal `u32` by C code | `include/linux/export-internal.h` (absent at v5.18) | v5.19, v6.0 to v6.3 |
 | Relative CRC: the value is at the slot's address plus the slot's value | `kernel/module.c` `resolve_rel_crc`; `scripts/genksyms/genksyms.c` | v4.19, v5.3, v5.4 |
-| `MODULE_REL_CRCS` selected by powerpc only | `arch/powerpc/Kconfig` | v4.19, v5.4, v5.18 (gone at v5.19) |
+| `MODULE_REL_CRCS` selected by powerpc, s390 (v5.2 on) and um (an earlier reading said powerpc only) | `arch/{powerpc,s390,um}/Kconfig` | v4.19, v5.2, v5.4, v5.18 (no s390 select at v5.1; gone from s390 at v5.19) |
 | `__ksymtab`, `__ksymtab_gpl`, `__kcrctab`, `__kcrctab_gpl`, `__ksymtab_strings` in that order with `__start_`/`__stop_` symbols and `SORT` | `include/asm-generic/vmlinux.lds.h` | v4.19, v5.3, v5.4 |
 | `__ksymtab`, `__kcrctab`, `__kflagstab`, `__ksymtab_strings`; no `_gpl` tables | `include/asm-generic/vmlinux.lds.h` | v7.3 |
 | `SYMBOL_FLAGS` byte per symbol from v7.1 (the `sec` argument is still there at v7.0) | `include/linux/export-internal.h`, `scripts/mod/modpost.c` | v7.0, v7.1, v7.3 |
@@ -588,3 +588,25 @@ image stores no base, and the search says nothing for the Alpine one.
   architectures other than x86, arm, arm64, RISC-V and LoongArch.
 - The `PE`/`COFF` text of `pe-format.json` for `.linux` and the other UKI sections (the stub's own `.setup`, `.compat`
   and `.sbat` are read, see above).
+
+## kallsyms review fixes (2026-12-13)
+
+Read with curl at tags of `torvalds/linux`, to understand only; nothing copied.
+
+| Fact | Path | Tags |
+|---|---|---|
+| Table alignment is `.align 8` / `.align 4` to v4.20 and `.balign 8` / `.balign 4` from v5.0 | `scripts/kallsyms.c` | v4.5, v4.6, v4.19, v4.20, v5.0 |
+| A symbol of `KSYM_NAME_LEN` characters or more is refused (more than it, at v4.x), and the type letter is added after the check: 128 to v6.0, 512 from v6.1 | `scripts/kallsyms.c` | v4.5, v5.0, v6.0, v6.1, v6.12 |
+| `init_uts_ns` is exported (GPL), so are `kfree` and `printk` (`_printk` from v5.15) | `init/version.c`, `mm/slub.c`, `kernel/printk/printk.c` | v4.5, v4.19, v5.15, v6.12, v7.0 |
+| `MODULE_REL_CRCS` selections, as in the table under "ksymtab re-verified" | `arch/{powerpc,s390,um}/Kconfig` | v4.19 to v5.19 |
+
+GNU as, "`.align`" (<https://sourceware.org/binutils/docs/as/Align.html>): the operand is a byte count on arc, hppa, x86
+ELF, iq2000, m68k, or1k, s390, sparc, tic4x and xtensa, and a number of low-order zero bits on ppc, arm and other
+systems. That arm64, MIPS and RISC-V are among the others is inferred (the page does not list them); no v4.x kernel of
+any of them has been read.
+
+The export search ties entry names to a string block holding names ending in `printk`, `kfree` and `init_uts_ns`, so a
+kernel built without `CONFIG_PRINTK` (not read) would report no tables when searched. Real kernels checked after the
+fixes: Alpine 7.3.7 x86-64 (163722 symbols and 10339 exports as before) and Tiny Core 6.18.35 i386 (5170 and 6751
+exports as its section headers name); neither reports a stray entry.
+
