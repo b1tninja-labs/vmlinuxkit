@@ -128,6 +128,7 @@ fn arch_of_elf(machine: u16) -> Arch {
         40 => Arch::Arm,
         183 => Arch::Arm64,
         243 => Arch::RiscV,
+        258 => Arch::LoongArch,
         other => Arch::Other(other),
     }
 }

@@ -545,6 +545,10 @@ Read as files fetched at pinned tags; none is copied into the crate.
   `payload_length`. So the stream is `payload_length - 4` bytes for every format but gzip.
   `drivers/firmware/efi/libstub/Makefile.zboot` and `zboot-header.S` already subtract the four (`ZBOOT_SIZE_LEN`) from
   the zboot header's payload size.
+- **ELF machine 258** is `EM_LOONGARCH` (kernel v6.12, `include/uapi/linux/elf-em.h`).
+- **Build version suffixes** (kernel v6.12, `init/Makefile`): `UTS_VERSION` is `#` and `$(or $(KBUILD_BUILD_VERSION),
+  $(build-version-auto))` as one word of an `echo`, then the flags and the timestamp, cut at 64 bytes. A packager's
+  `KBUILD_BUILD_VERSION` such as `2-Alpine` therefore follows the `#` unchanged.
 
 ## Not read yet
 

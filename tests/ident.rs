@@ -228,6 +228,7 @@ fn ident_elf() {
         (3u16, Arch::X86),
         (183, Arch::Arm64),
         (243, Arch::RiscV),
+        (258, Arch::LoongArch),
         (999, Arch::Other(999)),
     ] {
         assert_eq!(identify(&elf(2, 1, 2, m, 0)).arch, Some(a), "machine {m}");
