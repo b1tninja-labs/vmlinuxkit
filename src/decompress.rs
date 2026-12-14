@@ -5,6 +5,7 @@
 
 use crate::Error;
 use crate::bytes::u32_le;
+use crate::lzma::LzmaHeader;
 use crate::payload::{Compression, Payload, PayloadFormat};
 use crate::validate::{ValidateError, Validated, validate_payload};
 use crate::zstd::ZstdFrameHeader;
@@ -142,9 +143,9 @@ pub trait Decompressor {
 
 /// Runs `dec` over `input` and returns what it wrote to `buf`, at most `cap` bytes.
 ///
-/// For a Zstandard stream the frame header is read first: a stated content size above the cap is
-/// refused as [`DecompressError::Limit`] before the decompressor runs, and a stream that does not start
-/// with a frame is an [`DecompressError::Input`] error.
+/// For a Zstandard or `.lzma` stream the header is read first: a stated content size above the cap is
+/// refused as [`DecompressError::Limit`] before the decompressor runs, and an input without a readable
+/// header is an [`DecompressError::Input`] error.
 ///
 /// # Errors
 ///
@@ -156,13 +157,13 @@ pub fn decompress_into<'b, D: Decompressor + ?Sized>(
     buf: &'b mut [u8],
     cap: usize,
 ) -> Result<&'b [u8], DecompressError> {
-    if format == Compression::Zstd {
-        let h = ZstdFrameHeader::parse(input)?;
-        if let Some(n) = h.content_size {
-            if usize::try_from(n).map_or(true, |n| n > cap) {
-                return Err(DecompressError::Limit);
-            }
-        }
+    let stated = match format {
+        Compression::Zstd => ZstdFrameHeader::parse(input)?.content_size,
+        Compression::Lzma => LzmaHeader::parse(input)?.uncompressed_size,
+        _ => None,
+    };
+    if stated.is_some_and(|n| usize::try_from(n).map_or(true, |n| n > cap)) {
+        return Err(DecompressError::Limit);
     }
     let mut out = Output::new(buf, cap);
     dec.decompress(format, input, &mut out)?;
