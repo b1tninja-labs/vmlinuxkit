@@ -175,6 +175,7 @@ pub fn uimage_comp_name(code: u8) -> Option<&'static str> {
 
 /// The 64-byte legacy U-Boot image header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct UImageHeader {
     /// `ih_hcrc`: CRC-32 of the header with this field zeroed.
     pub header_crc: u32,

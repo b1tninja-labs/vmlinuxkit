@@ -1,6 +1,7 @@
 //! Hand-rolled argument parsing; the command takes a few flags and file names.
 
 use crate::recover::Lists;
+use crate::text::escape;
 use std::ffi::OsString;
 
 /// Output format.
@@ -57,7 +58,7 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, Strin
             "--recover" => recover = true,
             "--symbols" => lists.symbols = true,
             "--exports" => lists.exports = true,
-            other => return Err(format!("unknown option {other}")),
+            other => return Err(format!("unknown option {}", escape(other))),
         }
     }
     if files.is_empty() {
@@ -143,6 +144,11 @@ mod tests {
         assert_eq!(
             p(&["--nope", "f"]),
             Err("unknown option --nope".to_string())
+        );
+        // The option is echoed to a terminal.
+        assert_eq!(
+            p(&["--\x1b[2J\u{202e}", "f"]),
+            Err(r"unknown option --\x1b[2J\u{202e}".to_string())
         );
     }
 }

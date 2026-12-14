@@ -4,6 +4,19 @@
 
 Changes that alter behaviour since 0.1.0:
 
+- A BE8 ARM `zImage` (little-endian magic, big-endian data): `endian` was `Little` and is now `Big`, `be8` is true,
+  and `endian_flag_ok` is now read big-endian, so it changes from false to true.
+- `identify` returns other kinds: a `zImage` built with the EFI stub (`MZ`) and an EFI zboot image were `Kind::Pe` and
+  are now `Kind::ArmZImage` and `Kind::Zboot`; a `zImage` without the stub was `Kind::Unknown`.
+- PE machine `0x01c2` is `Arch::Arm` (it was `Arch::Other(0x1c2)`), and ELF machine 258 is `Arch::LoongArch`.
+- API: the field of `ImageData::Position` is `offset` (was `address`). It counts from the start of the FIT.
+- API: the result structs (`Report`, `ArmZImage`, `ZbootHeader`, `LoongArchHeader`, `LzmaHeader`, `Lz4FrameHeader`,
+  `UtsName`, `IkConfig`, `VersionAgreement`, the other headers and records) are `#[non_exhaustive]`: code outside the
+  crate can no longer build them with a struct expression or match them without `..`. The structs a caller builds
+  (`Payload`) or a format closes (`Reservation`, `GzipTrailer`, `XzStreamHeader`, `XzRange`, `Lz4LegacyBlock`,
+  `LinkBase`) are unchanged.
+- The command also escapes bidirectional control characters (U+202A to U+202E, U+2066 to U+2069) in file names,
+  image strings and its unknown-option message, which echoed the option as given.
 - The x86 payload range no longer includes the four size bytes the kernel build appends after every stream but gzip, so
   it is one whole stream; `Payload::size_trailer` reads them and the command prints `size_trailer`.
 - A FIT's `data-position` is an offset from the start of the FIT and, as in U-Boot, is used before `data-offset`, which
@@ -35,14 +48,18 @@ Added:
   raw image (every layout from before v4.6 to v7.x, both byte orders, 32 and 64-bit) and report the evidence; symbols
   are decoded lazily with no allocation. Checked against `System.map` on a 7.3 x86-64 kernel; older layouts on synthetic
   images only, and their rows stay open.
-- M6: `find_uts_name` (`init_uts_ns`), `find_ikconfig` with `IkConfig::text`, `find_xz_streams` (kheaders candidates)
-  and `version_agreement`.
+- M6: `find_uts_name` (`init_uts_ns`), `find_ikconfig` with `IkConfig::text`, `find_xz_streams` (kheaders candidates;
+  `XzRanges::budget_exhausted` says when the indexes to checksum passed twice the input) and `version_agreement`.
 - FIT hash checking (CRC-32 in the crate, SHA-1 and SHA-256 through a `DigestProvider`).
 - Frame headers without decompression: xz Stream Header and Footer (`XzStream`), the `.lzma` header (`LzmaHeader`), the
   LZ4 frame descriptor (`Lz4FrameHeader`) and the LZ4 legacy block chain (`Lz4LegacyBlocks`). bzip2 and lzo are not read.
 
 Fixed:
 
+- An EFI zboot image whose compression type is `zstd` (v6.13 and later) was not recognised as Zstandard.
+- A v6.2 or v6.3 zboot image with a non-gzip payload reported `SizeOfHeaders` as the uncompressed size: it now reports
+  `SizeOfImage`, and `Payload::size_trailer` is `None`, because those releases append no size.
+- `find_xz_streams` could checksum the input hundreds of times over on hostile data.
 - Reading a devicetree or FIT was quadratic in the input when many properties shared a long name.
 - Many `PT_NOTE` headers over one region made the command print hundreds of megabytes for a small file.
 - A banner or `init_uts_ns` with a build version such as `#2-Alpine` lost the SMP and preempt flags and the timestamp.

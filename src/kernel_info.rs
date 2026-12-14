@@ -12,6 +12,7 @@ const KERNEL_INFO_WITH_SETUP_TYPE: u32 = 16;
 
 /// The `kernel_info` blob an x86 kernel embeds in its protected-mode image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct KernelInfo<'a> {
     /// File offset of the structure: the protected-mode start plus `kernel_info_offset`.
     pub offset: usize,

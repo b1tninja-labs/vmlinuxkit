@@ -24,6 +24,7 @@ const MAX_STARTS: usize = 16;
 
 /// The gzipped configuration inside an image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct IkConfig<'a> {
     /// Offset of the gzip member (the byte after `IKCFG_ST`) in the slice that was searched.
     pub offset: usize,
@@ -63,6 +64,7 @@ impl core::error::Error for IkConfigError {}
 
 /// The architecture and version a configuration's heading names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ConfigHeading<'a> {
     /// The `$(ARCH)` of the build, for example `x86`.
     pub arch: &'a [u8],
@@ -243,44 +245,52 @@ fn index_matches(index: &[u8], blocks: usize) -> bool {
     pad.len() < 4 && pad.iter().all(|&b| b == 0) && u64::try_from(blocks) == Ok(total)
 }
 
-/// The length of the stream at the start of `d`, whose header carries `flags`.
-fn stream_length(d: &[u8], flags: &[u8]) -> Option<usize> {
-    let mut checked = 0;
-    let mut from = 12;
-    while checked < MAX_XZ_FOOTERS {
-        let magic = from + d.get(from..).and_then(|t| find(t, XZ_FOOTER_MAGIC))?;
-        from = magic + 1;
-        // CRC-32, Backward Size and Stream Flags are the ten bytes before the magic.
-        let Some(footer) = magic.checked_sub(10) else {
-            continue;
-        };
-        let end = magic + 2;
-        if end % 4 != 0 || d.get(magic - 2..magic) != Some(flags) {
-            continue;
+impl XzRanges<'_> {
+    /// The length of the stream at the start of `d`, whose header carries `flags`.
+    fn stream_length(&mut self, d: &[u8], flags: &[u8]) -> Option<usize> {
+        let mut checked = 0;
+        let mut from = 12;
+        while checked < MAX_XZ_FOOTERS {
+            let magic = from + d.get(from..).and_then(|t| find(t, XZ_FOOTER_MAGIC))?;
+            from = magic + 1;
+            // CRC-32, Backward Size and Stream Flags are the ten bytes before the magic.
+            let Some(footer) = magic.checked_sub(10) else {
+                continue;
+            };
+            let end = magic + 2;
+            if end % 4 != 0 || d.get(magic - 2..magic) != Some(flags) {
+                continue;
+            }
+            let (Ok(stored), Ok(backward)) = (u32_le(d, footer), u32_le(d, footer + 4)) else {
+                continue;
+            };
+            if d.get(footer + 4..magic).map(crc32) != Some(stored) {
+                continue;
+            }
+            checked += 1;
+            let Some(index) = usize::try_from(backward)
+                .ok()
+                .and_then(|b| b.checked_add(1))
+                .and_then(|b| b.checked_mul(4))
+                .and_then(|len| footer.checked_sub(len))
+                .filter(|&i| i >= 12)
+            else {
+                continue;
+            };
+            let Some(left) = self.budget.checked_sub(footer - index) else {
+                // A shorter index further on may still be affordable.
+                self.exhausted = true;
+                continue;
+            };
+            self.budget = left;
+            if d.get(index..footer)
+                .is_some_and(|x| index_matches(x, index - 12))
+            {
+                return Some(end);
+            }
         }
-        let (Ok(stored), Ok(backward)) = (u32_le(d, footer), u32_le(d, footer + 4)) else {
-            continue;
-        };
-        if d.get(footer + 4..magic).map(crc32) != Some(stored) {
-            continue;
-        }
-        checked += 1;
-        let Some(index) = usize::try_from(backward)
-            .ok()
-            .and_then(|b| b.checked_add(1))
-            .and_then(|b| b.checked_mul(4))
-            .and_then(|len| footer.checked_sub(len))
-            .filter(|&i| i >= 12)
-        else {
-            continue;
-        };
-        if d.get(index..footer)
-            .is_some_and(|x| index_matches(x, index - 12))
-        {
-            return Some(end);
-        }
+        None
     }
-    None
 }
 
 /// Every complete xz stream in an image: see [`find_xz_streams`].
@@ -289,6 +299,18 @@ pub struct XzRanges<'a> {
     data: &'a [u8],
     pos: usize,
     starts: usize,
+    /// Index bytes that may still be checksummed, over the whole search.
+    budget: usize,
+    exhausted: bool,
+}
+
+impl XzRanges<'_> {
+    /// True when an index was left unchecked because the search had used up its CRC-32 budget, twice the length of
+    /// the input: a stream may then be missing. Meaningful once the iterator has returned `None`.
+    #[must_use]
+    pub const fn budget_exhausted(&self) -> bool {
+        self.exhausted
+    }
 }
 
 impl Iterator for XzRanges<'_> {
@@ -311,7 +333,7 @@ impl Iterator for XzRanges<'_> {
             }
             self.starts += 1;
             let window = tail.get(..tail.len().min(MAX_XZ_STREAM)).unwrap_or(tail);
-            if let Some(length) = stream_length(window, flags) {
+            if let Some(length) = self.stream_length(window, flags) {
                 self.pos = at + length;
                 return Some(XzRange { offset: at, length });
             }
@@ -325,12 +347,15 @@ impl Iterator for XzRanges<'_> {
 ///
 /// `CONFIG_IKHEADERS` puts one such stream (`kheaders_data.tar.xz`) in the image with nothing to name it, so each
 /// result is a candidate: a built-in initramfs or firmware can be xz too, and only the inflated tar tells them
-/// apart. At most 32 well-formed headers are followed, each for at most [`MAX_XZ_STREAM`] bytes.
+/// apart. At most 32 well-formed headers are followed, each for at most [`MAX_XZ_STREAM`] bytes, and the indexes
+/// checksummed add up to at most twice the length of `d` ([`XzRanges::budget_exhausted`]).
 #[must_use]
 pub fn find_xz_streams(d: &[u8]) -> XzRanges<'_> {
     XzRanges {
         data: d,
         pos: 0,
         starts: 0,
+        budget: d.len().saturating_mul(2),
+        exhausted: false,
     }
 }

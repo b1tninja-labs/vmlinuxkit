@@ -798,7 +798,7 @@ fn fit_image() {
     assert_eq!(
         k.data,
         ImageData::Position {
-            address: position.into(),
+            offset: position.into(),
             size: 6
         }
     );
@@ -835,7 +835,7 @@ fn fit_image() {
                 pu32("data-size", 6),
             ],
             ImageData::Position {
-                address: 0x30,
+                offset: 0x30,
                 size: 6,
             },
         ),
@@ -1160,6 +1160,8 @@ fn fit_hash() {
     wrong_crc[3] ^= 1;
     let mut wrong_sha1 = SHA1;
     wrong_sha1[19] ^= 1;
+    let mut long_crc = CRC.to_vec();
+    long_crc.push(0);
     let k = kernel_node(
         "kernel",
         "k",
@@ -1176,6 +1178,7 @@ fn fit_hash() {
             hash("hash-9", "CRC32", &CRC),
             node("hash-10", vec![prop("value", &CRC)]),
             node("hash-11", vec![pstr("algo", "crc32")]),
+            hash("hash-12", "crc32", &long_crc),
         ],
     );
     let b = build(&fit_tree(vec![k], vec![], None), &Opts::default());
@@ -1199,7 +1202,7 @@ fn fit_hash() {
     assert_eq!(
         got,
         [
-            ok, bad, bad, ok, bad, ok, bad, other, other, missing, missing
+            ok, bad, bad, ok, bad, ok, bad, other, other, missing, missing, bad
         ]
     );
     assert_eq!(with.calls[0], (DigestAlgorithm::Sha1, 20));

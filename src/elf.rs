@@ -17,6 +17,7 @@ pub enum ElfType {
 
 /// The fields of the ELF header a kernel identification needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ElfHeader {
     /// 32 or 64, from `EI_CLASS`.
     pub bits: u8,

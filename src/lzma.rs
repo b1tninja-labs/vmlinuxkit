@@ -13,6 +13,7 @@ const MAX_PROPERTIES: u8 = 224;
 
 /// The header of an `.lzma` file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LzmaHeader {
     /// Number of literal context bits, 0 to 8.
     pub lc: u8,

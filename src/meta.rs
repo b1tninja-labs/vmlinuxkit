@@ -33,6 +33,7 @@ pub enum Preempt {
 /// A Linux version banner split into its parts. Parts that do not match the documented shape are `None` and the
 /// text from where matching stopped is in [`Banner::unparsed`]; nothing is guessed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Banner<'a> {
     /// Offset of the banner in the slice it was found in (0 for [`Banner::parse`]).
     pub offset: usize,

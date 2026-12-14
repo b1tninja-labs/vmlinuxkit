@@ -1,6 +1,7 @@
 //! A small JSON writer for [`vmlinuxkit::Report`]; no dependency.
 
 use crate::extra::{Extra, hex, known_name};
+use crate::text::is_bidi_control;
 use std::fmt::Write;
 use vmlinuxkit::{
     Arch, ArmEra, Compression, ElfType, Endian, Kind, KnownNote, PageSize, PayloadFormat, Preempt,
@@ -16,7 +17,7 @@ pub fn string(out: &mut String, s: &str) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if c.is_control() => {
+            c if c.is_control() || is_bidi_control(c) => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
             c => out.push(c),
@@ -555,5 +556,8 @@ mod tests {
         let mut o = String::new();
         string(&mut o, "a\u{1}b\n");
         assert_eq!(o, "\"a\\u0001b\\n\"");
+        let mut o = String::new();
+        string(&mut o, "a\u{202e}b\u{2066}c\u{2069}");
+        assert_eq!(o, r#""a\u202eb\u2066c\u2069""#);
     }
 }

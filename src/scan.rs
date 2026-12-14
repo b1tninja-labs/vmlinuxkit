@@ -37,6 +37,7 @@ const SIGNATURES: [(&[u8], Compression); 7] = [
 
 /// One place in the image where a stream signature matched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Candidate {
     /// Offset of the signature from the start of the image.
     pub offset: usize,

@@ -4,6 +4,7 @@ use crate::bytes::{slice, u16_le, u32_le};
 /// The DOS stub's pointer and the COFF machine of a PE image: all that is needed to say "this is an
 /// EFI stub image of architecture X". Sections and Authenticode belong to `pekit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PeHeader {
     /// File offset of the `PE\0\0` signature (the `e_lfanew` field at offset 0x3C).
     pub pe_offset: u32,

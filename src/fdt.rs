@@ -34,6 +34,7 @@ fn be32(d: &[u8], off: usize) -> Result<u32, Error> {
 
 /// The ten big-endian words of the header, as stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FdtHeader {
     /// Total size of the blob, including free space between and after the blocks.
     pub totalsize: u32,
@@ -101,6 +102,7 @@ pub struct Reservation {
 
 /// A property: a name from the strings block and a byte value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Property<'a> {
     /// The property name (no NUL).
     pub name: &'a [u8],
