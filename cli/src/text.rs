@@ -20,6 +20,22 @@ pub fn escape(s: &str) -> String {
     o
 }
 
+/// Bytes of an image as printable ASCII: every other byte, and the backslash, is written as an escape, so that a
+/// recovered name is unambiguous and cannot reorder or restyle the line.
+pub fn escape_bytes(b: &[u8]) -> String {
+    let mut o = String::with_capacity(b.len());
+    for &c in b {
+        match c {
+            b'\\' => o.push_str("\\\\"),
+            0x20..0x7f => o.push(char::from(c)),
+            _ => {
+                let _ = write!(o, "\\x{c:02x}");
+            }
+        }
+    }
+    o
+}
+
 /// Bytes of an image as printable text.
 fn clean(b: &[u8]) -> String {
     escape(&String::from_utf8_lossy(b))
@@ -299,6 +315,14 @@ pub fn render_full(file: &str, r: &Report<'_>, data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_bytes_are_printable_ascii() {
+        assert_eq!(
+            escape_bytes(b"a\x1b\n\\\x7f\xc2\x9b z\x80"),
+            r"a\x1b\x0a\\\x7f\xc2\x9b z\x80"
+        );
+    }
 
     #[test]
     fn unknown_has_one_line() {

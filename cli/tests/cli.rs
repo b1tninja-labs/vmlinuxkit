@@ -1,6 +1,14 @@
 //! Runs the built `vmlinuxkit` binary. Rows not built yet are `#[ignore]` stubs and are never deleted.
 #![allow(clippy::doc_markdown, clippy::cast_possible_truncation)]
 
+// The emitters of the library's own tests: written from the format descriptions, never from the reader.
+#[path = "../../tests/common/kallsyms.rs"]
+#[allow(dead_code)]
+mod kallsyms;
+#[path = "../../tests/common/ksymtab.rs"]
+#[allow(clippy::too_many_lines)]
+mod ksymtab;
+
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -227,13 +235,444 @@ fn cli_hostile() {
     ));
 }
 
-#[test]
-#[ignore = "cli.recovery-report: not built (M4, M5); the kallsyms and ksymtab reports wait on their rows"]
-fn cli_recovery_report() {}
+/// The `--recover` JSON of an image, and the exit status.
+fn recover(name: &str, image: &[u8], extra: &[&str]) -> (String, Option<i32>) {
+    let f = scratch(name, image);
+    let mut args = vec!["--recover"];
+    args.extend_from_slice(extra);
+    args.push(f.to_str().unwrap());
+    let o = run(&args);
+    (String::from_utf8(o.stdout).unwrap(), o.status.code())
+}
+
+/// A `kallsyms` image of the v7.0 layout (an ELF file) holding `syms`.
+fn kallsyms_image(syms: &[kallsyms::Sym]) -> Vec<u8> {
+    kallsyms::build(&kallsyms::Spec::v7(), syms).image
+}
+
+fn kallsyms_syms() -> Vec<kallsyms::Sym> {
+    kallsyms::symbols_for(&kallsyms::Spec::v7())
+}
+
+fn exports_image(
+    names: ksymtab::Names,
+    split: ksymtab::Split,
+    crcs: ksymtab::Crcs,
+) -> ksymtab::Image {
+    ksymtab::build(ksymtab::Opts {
+        crcs,
+        split,
+        names,
+        ..ksymtab::Opts::default()
+    })
+}
+
+/// The elements of the `"list"` of exports, as the emitter's symbols say they must be.
+fn export_list(syms: &[ksymtab::Sym], value: impl Fn(u64) -> u64) -> String {
+    let items: Vec<String> = syms
+        .iter()
+        .map(|s| {
+            let ns = s
+                .ns
+                .as_ref()
+                .map_or_else(|| "null".to_string(), |n| format!("\"{n}\""));
+            format!(
+                "{{\"name\":\"{}\",\"value\":\"{:#x}\",\"namespace\":{ns},\"crc\":\"{:#010x}\",\"gpl_only\":{}}}",
+                s.name,
+                value(s.value),
+                s.crc,
+                s.gpl
+            )
+        })
+        .collect();
+    format!("\"list\":[{}]", items.join(","))
+}
+
+/// An arm64 `Image` header in front of `body`.
+fn arm64_with(body: &[u8]) -> Vec<u8> {
+    let mut b = arm64();
+    b.extend_from_slice(body);
+    let memory = b.len() as u64 + ksymtab::BSS;
+    b[0x10..0x18].copy_from_slice(&memory.to_le_bytes());
+    b
+}
+
+/// An image with a banner, the two copies of `init_uts_ns` a kernel links, and an embedded configuration.
+fn metadata_image(uts_release: &str) -> Vec<u8> {
+    let uts = |version: &str| {
+        let mut b = vec![0u8; 6 * 65];
+        for (i, f) in ["Linux", "(none)", uts_release, version, "aarch64", "(none)"]
+            .iter()
+            .enumerate()
+        {
+            b[65 * i..65 * i + f.len()].copy_from_slice(f.as_bytes());
+        }
+        b
+    };
+    let version = "#5 SMP PREEMPT Mon Jan  1 00:00:00 UTC 2024";
+    let mut body =
+        format!("Linux version 6.1.0-t (b@h) (gcc 12, ld 2.40) {version}\n\0").into_bytes();
+    body.extend(uts("# SMP PREEMPT "));
+    body.extend(uts(version));
+    // A gzip member by shape only (RFC 1952): a header, two bytes, a CRC and the length 7.
+    body.extend_from_slice(b"IKCFG_ST");
+    body.extend_from_slice(&[
+        0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 3, 3, 0, 1, 2, 3, 4, 7, 0, 0, 0,
+    ]);
+    body.extend_from_slice(b"IKCFG_ED");
+    arm64_with(&body)
+}
 
 #[test]
-#[ignore = "cli.heuristic-flag: not built (M4); every recovered table will carry method and evidence fields"]
-fn cli_heuristic_flag() {}
+#[allow(clippy::too_many_lines)] // one row, several images
+fn cli_recovery_report() {
+    // Without the option there is no search and no member for one.
+    let syms = kallsyms_syms();
+    let image = kallsyms_image(&syms);
+    let f = scratch("plain.elf", &image);
+    let out = String::from_utf8(run(&[f.to_str().unwrap()]).stdout).unwrap();
+    assert!(!out.contains("\"recovery\""), "{out}");
+
+    // The summary has the count and the base, and no symbol, whatever the table holds.
+    let (out, code) = recover("sum.elf", &image, &[]);
+    assert_eq!(code, Some(0));
+    assert_eq!(out.lines().count(), 1);
+    assert!(out.ends_with("}}\n"), "{out}");
+    let want = format!(
+        "\"recovery\":{{\"kallsyms\":{{\"found\":true,\"method\":\"heuristic\",\"symbols\":{},\"text_address\":\"0xffffffff81000000\"",
+        syms.len()
+    );
+    assert!(out.contains(&want), "{out}");
+    assert!(out.len() < 4000 && !out.contains("\"list\""), "{out}");
+    assert!(!out.contains("some_data_19"), "{out}");
+
+    // Every symbol, in table order, only on request.
+    let (out, _) = recover("all.elf", &image, &["--symbols"]);
+    let items: Vec<String> = syms
+        .iter()
+        .map(|s| {
+            format!(
+                "{{\"address\":\"{:#x}\",\"type\":\"{}\",\"name\":\"{}\"}}",
+                s.addr,
+                char::from(s.kind),
+                s.name
+            )
+        })
+        .collect();
+    assert!(
+        out.contains(&format!("\"list\":[{}]}},\"ksymtab\"", items.join(","))),
+        "{out}"
+    );
+    let f = scratch("all2.elf", &image);
+    let out = String::from_utf8(run(&["--text", "--symbols", f.to_str().unwrap()]).stdout).unwrap();
+    let lines: Vec<&str> = out
+        .lines()
+        .filter(|l| l.starts_with("    ffffffff"))
+        .collect();
+    assert_eq!(lines.len(), syms.len());
+    for (line, s) in lines.iter().zip(&syms) {
+        assert_eq!(
+            *line,
+            format!("    {:016x} {} {}", s.addr, char::from(s.kind), s.name)
+        );
+    }
+
+    // Exports by section name: the tables, and every export with its CRC, namespace and licence flag.
+    let img = exports_image(
+        ksymtab::Names::Sections,
+        ksymtab::Split::Two,
+        ksymtab::Crcs::Literal,
+    );
+    let (out, _) = recover("x.elf", &img.bytes, &[]);
+    let want = format!(
+        "\"exports\":{},\"layout\":\"prel32-namespace\",\"entry_size\":12",
+        img.syms.len()
+    );
+    assert!(out.contains(&want), "{out}");
+    assert!(
+        out.contains(&format!("\"count\":{},\"gpl_only\":false", img.first)),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "\"count\":{},\"gpl_only\":true",
+            img.syms.len() - img.first
+        )),
+        "{out}"
+    );
+    assert!(!out.contains("\"list\""), "{out}");
+    let (out, _) = recover("x2.elf", &img.bytes, &["--exports"]);
+    assert!(out.contains(&export_list(&img.syms, |v| v)), "{out}");
+    let f = scratch("x3.elf", &img.bytes);
+    let out = String::from_utf8(run(&["--text", "--exports", f.to_str().unwrap()]).stdout).unwrap();
+    for s in &img.syms {
+        let ns = s.ns.as_ref().map_or(String::new(), |n| format!(" [{n}]"));
+        let gpl = if s.gpl { " gpl" } else { "" };
+        let want = format!(
+            "    {:#x} {}{ns} crc {:#010x}{gpl}\n",
+            s.value, s.name, s.crc
+        );
+        assert!(out.contains(&want), "missing {want} in {out}");
+    }
+
+    // A raw image: no section headers, place-relative entries, values relative to the start of the file, and
+    // one export in the memory past the file that only the header's image size covers.
+    let img = exports_image(
+        ksymtab::Names::Stripped,
+        ksymtab::Split::Flags,
+        ksymtab::Crcs::Literal,
+    );
+    let raw = arm64_with(&img.bytes[ksymtab::SEG..]);
+    let (out, _) = recover("raw.img", &raw, &["--exports"]);
+    assert!(
+        out.contains(&export_list(&img.syms, |v| v - ksymtab::BASE64 + 64)),
+        "{out}"
+    );
+
+    // A compressed kernel says why nothing was found.
+    let mut bz = vec![0u8; 0x2000];
+    bz[0x1f1] = 4;
+    bz[0x1fe..0x200].copy_from_slice(&0xaa55u16.to_le_bytes());
+    bz[0x202..0x206].copy_from_slice(b"HdrS");
+    bz[0x206..0x208].copy_from_slice(&0x020fu16.to_le_bytes());
+    let (out, code) = recover("bz.img", &bz, &[]);
+    assert_eq!(code, Some(0));
+    assert!(
+        out.contains("\"kallsyms\":{\"found\":false,\"method\":\"heuristic\",\"reason\":\"no kallsyms token table was found\",\"note\":\"the kernel in this file is compressed\"}"),
+        "{out}"
+    );
+
+    // Noise: nothing is found, and nothing is invented.
+    let (out, code) = recover("noise.bin", b"not a kernel", &["--symbols", "--exports"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        out.contains("\"kallsyms\":{\"found\":false,\"method\":\"heuristic\",\"reason\":\"no kallsyms token table was found\"},\"ksymtab\":{\"found\":false,\"reason\":\"not searched: the image does not say its word size and byte order\"},\"uts\":null"),
+        "{out}"
+    );
+    assert!(out.contains("\"version_agreement\":null}"), "{out}");
+    assert!(!out.contains("\"list\""), "{out}");
+
+    // The uts name, the configuration's range and the version agreement.
+    let image = metadata_image("6.1.0-t");
+    let (out, _) = recover("meta.img", &image, &[]);
+    let start = image.windows(8).position(|w| w == b"IKCFG_ST").unwrap() + 8;
+    for want in [
+        "\"release\":\"6.1.0-t\",\"version\":\"#5 SMP PREEMPT Mon Jan  1 00:00:00 UTC 2024\",\"machine\":\"aarch64\"".to_string(),
+        "\"copies\":2,\"build_number\":true".to_string(),
+        format!("\"ikconfig\":{{\"found\":true,\"method\":\"heuristic\",\"offset\":{start},\"length\":20,\"text_size\":7"),
+        "\"version_agreement\":{\"banner_uts\":\"agree\"}".to_string(),
+        "\"banner\":{\"method\":\"heuristic\"".to_string(),
+    ] {
+        assert!(out.contains(&want), "missing {want} in {out}");
+    }
+    let (out, _) = recover("meta2.img", &metadata_image("6.1.1-t"), &[]);
+    assert!(out.contains("\"banner_uts\":\"disagree\""), "{out}");
+    let f = scratch("meta3.img", &image);
+    let out = String::from_utf8(run(&["--text", "--recover", f.to_str().unwrap()]).stdout).unwrap();
+    for want in [
+        "uts (heuristic): Linux 6.1.0-t #5 SMP PREEMPT Mon Jan  1 00:00:00 UTC 2024 aarch64 (2 copies)",
+        &format!("ikconfig (heuristic): gzip at {start:#x}, 20 bytes, 7 inflated"),
+        "version agreement: banner_uts agree",
+        "kallsyms: not found (searched)",
+    ] {
+        assert!(out.contains(want), "missing {want} in {out}");
+    }
+}
+
+/// Names come from the image. The search accepts only printable ASCII in a token table, so what is left to escape
+/// is the quote and the backslash; a name longer than `KSYM_NAME_LEN` is cut and marked.
+#[test]
+fn cli_recovery_hostile_names() {
+    let mut syms = kallsyms_syms();
+    syms[5].name = "a\"b\\c".to_string();
+    syms[6].name = "x".repeat(600);
+    let f = scratch("names.elf", &kallsyms_image(&syms));
+    let path = f.to_str().unwrap();
+    let text = String::from_utf8(run(&["--text", "--symbols", path]).stdout).unwrap();
+    assert!(text.contains(r#" a"b\\c"#), "{text}");
+    assert!(
+        text.contains(&format!(" {} (name truncated)\n", "x".repeat(512))),
+        "{text}"
+    );
+    assert!(!text.contains(&"x".repeat(513)));
+    let json = String::from_utf8(run(&["--symbols", path]).stdout).unwrap();
+    assert!(json.contains(r#""name":"a\"b\\c""#), "{json}");
+    assert!(
+        json.contains(&format!(
+            "\"name\":\"{}\",\"name_truncated\":true}}",
+            "x".repeat(512)
+        )),
+        "{json}"
+    );
+}
+
+/// Truncated and damaged images end with a status, never a crash.
+#[test]
+fn cli_recovery_damaged() {
+    let syms = kallsyms_syms();
+    let exports = exports_image(
+        ksymtab::Names::Sections,
+        ksymtab::Split::Two,
+        ksymtab::Crcs::Literal,
+    );
+    for (name, image) in [
+        ("k", kallsyms_image(&syms)),
+        ("x", exports.bytes),
+        ("m", metadata_image("6.1.0-t")),
+    ] {
+        for i in 1..8 {
+            let cut = image.len() * i / 8;
+            let mut flipped = image.clone();
+            for at in (i * 13..flipped.len()).step_by(211) {
+                flipped[at] ^= 0x80 >> (i % 8);
+            }
+            for (kind, bytes) in [("cut", &image[..cut]), ("flip", &flipped[..])] {
+                let (_, code) = recover(
+                    &format!("{name}-{kind}-{i}"),
+                    bytes,
+                    &["--symbols", "--exports"],
+                );
+                assert!(matches!(code, Some(0 | 1)), "{name} {kind} {i}: {code:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn cli_heuristic_flag() {
+    // By section name: documented fields, so `header`, with what was checked.
+    let img = exports_image(
+        ksymtab::Names::Sections,
+        ksymtab::Split::Two,
+        ksymtab::Crcs::Literal,
+    );
+    let (out, _) = recover("f1.elf", &img.bytes, &[]);
+    for want in [
+        "\"ksymtab\":{\"found\":true,\"method\":\"header\"",
+        "\"evidence\":{\"found_by\":\"sections\",\"checks\":[\"whole-entries\",\"entries-resolve\",\"names-sorted\"]}",
+        "\"kcrctab\":{\"state\":\"found\",\"method\":\"header\",\"evidence\":{\"checks\":[\"crc-section-holds-one-word-per-entry\"]}}",
+    ] {
+        assert!(out.contains(want), "missing {want} in {out}");
+    }
+
+    // The same tables with no section headers: a search, so `heuristic`.
+    let img = exports_image(
+        ksymtab::Names::Stripped,
+        ksymtab::Split::Flags,
+        ksymtab::Crcs::Literal,
+    );
+    let (out, _) = recover("f2.elf", &img.bytes, &[]);
+    for want in [
+        "\"ksymtab\":{\"found\":true,\"method\":\"heuristic\"",
+        "\"evidence\":{\"found_by\":\"search\",\"checks\":[\"entries-resolve\",\"names-sorted\",\"run-of-at-least-8\"]}",
+        "\"kcrctab\":{\"state\":\"found\",\"method\":\"heuristic\",\"evidence\":{\"checks\":[\"array-fits-between-entries-and-strings\"",
+    ] {
+        assert!(out.contains(want), "missing {want} in {out}");
+    }
+    let img = exports_image(
+        ksymtab::Names::Stripped,
+        ksymtab::Split::Flags,
+        ksymtab::Crcs::None,
+    );
+    let (out, _) = recover("f3.elf", &img.bytes, &[]);
+    assert!(
+        out.contains("\"kcrctab\":{\"state\":\"absent\",\"method\":\"heuristic\""),
+        "{out}"
+    );
+
+    // kallsyms is always a search. A name index that does not agree is said, and is not listed as a check.
+    let spec = kallsyms::Spec::v7();
+    let built = kallsyms::build(&spec, &kallsyms_syms());
+    let (out, _) = recover("f4.elf", &built.image, &[]);
+    for want in [
+        "\"kallsyms\":{\"found\":true,\"method\":\"heuristic\"",
+        "\"name_index\":\"verified\"",
+        "\"address_mapping\":\"elf-segments\"",
+        "\"checks\":[\"token-index-strictly-rising\",\"token-table-matches-index\",\"markers-and-count-agree\",\"addresses-never-decrease\",\"name-index-in-name-order\"]",
+        "\"offsets\":{\"num_syms\":",
+    ] {
+        assert!(out.contains(want), "missing {want} in {out}");
+    }
+    // Every table that was found says how.
+    assert_eq!(
+        out.matches("\"found\":true").count(),
+        out.matches("\"found\":true,\"method\":").count()
+    );
+    let mut image = built.image.clone();
+    let seqs = built.seqs.expect("a name index");
+    image[seqs..seqs + 6].rotate_left(3);
+    let (out, _) = recover("f5.elf", &image, &[]);
+    assert!(out.contains("\"name_index\":\"mismatch\""), "{out}");
+    assert!(!out.contains("name-index-in-name-order"), "{out}");
+
+    // The text view says the same.
+    let img = exports_image(
+        ksymtab::Names::Sections,
+        ksymtab::Split::Two,
+        ksymtab::Crcs::Literal,
+    );
+    let f = scratch("f6.elf", &img.bytes);
+    let out = String::from_utf8(run(&["--text", "--recover", f.to_str().unwrap()]).stdout).unwrap();
+    for want in [
+        "ksymtab (header): ",
+        "kcrctab (header): found; checks: crc-section",
+    ] {
+        assert!(out.contains(want), "missing {want} in {out}");
+    }
+    let f = scratch("f7.elf", &built.image);
+    let out = String::from_utf8(run(&["--text", "--recover", f.to_str().unwrap()]).stdout).unwrap();
+    for want in [
+        "kallsyms (heuristic): ",
+        "checks: token-index-strictly-rising, ",
+        "name index verified",
+    ] {
+        assert!(out.contains(want), "missing {want} in {out}");
+    }
+}
+
+/// A real `vmlinux` of the build that wrote `System.map`: every listed symbol is a line of the map (the address,
+/// type and name), and every listed export has the map's value for its name. Without `CONFIG_KALLSYMS` the map is
+/// only used for the exports.
+#[test]
+#[ignore = "needs a real vmlinux and its map: set VMLINUXKIT_REAL_VMLINUX and VMLINUXKIT_REAL_SYSTEM_MAP"]
+fn cli_recovery_real() {
+    let image = std::env::var("VMLINUXKIT_REAL_VMLINUX").expect("VMLINUXKIT_REAL_VMLINUX");
+    let map = std::env::var("VMLINUXKIT_REAL_SYSTEM_MAP").expect("VMLINUXKIT_REAL_SYSTEM_MAP");
+    let map = std::fs::read_to_string(map).unwrap();
+    let lines: std::collections::HashSet<&str> = map.lines().collect();
+    let o = run(&["--text", "--symbols", "--exports", &image]);
+    assert_eq!(o.status.code(), Some(0));
+    let out = String::from_utf8(o.stdout).unwrap();
+    let (kallsyms, exports) = out.split_once("\n  ksymtab (").expect("an export table");
+    let symbols = kallsyms
+        .lines()
+        .filter(|l| l.strip_prefix("    ").is_some_and(|l| lines.contains(l)))
+        .count();
+    if let Some((_, rest)) = kallsyms.split_once("  kallsyms (heuristic): ") {
+        let count: usize = rest.split(' ').next().unwrap().parse().unwrap();
+        assert_eq!(symbols, count, "symbols that are lines of the map");
+    }
+    let values: std::collections::HashSet<(u64, &str)> = map
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let a = u64::from_str_radix(f.next()?, 16).ok()?;
+            Some((a, f.nth(1)?))
+        })
+        .collect();
+    let mut checked = 0;
+    for line in exports.lines().filter(|l| l.starts_with("    0x")) {
+        let mut f = line.split_whitespace();
+        let value = u64::from_str_radix(&f.next().unwrap()[2..], 16).unwrap();
+        let name = f.next().unwrap();
+        if name != "entries" {
+            assert!(values.contains(&(value, name)), "{line}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "no export listed");
+    eprintln!("{symbols} symbols and {checked} exports agree with the map");
+}
 
 /// A 64-bit little-endian ELF with one PT_LOAD, one PT_NOTE holding a GNU build id and a `Linux` salt note,
 /// and a kernel banner in the file body.

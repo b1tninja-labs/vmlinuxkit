@@ -1,5 +1,6 @@
-//! Hand-rolled argument parsing; the command takes two flags and file names.
+//! Hand-rolled argument parsing; the command takes a few flags and file names.
 
+use crate::recover::Lists;
 use std::ffi::OsString;
 
 /// Output format.
@@ -22,6 +23,8 @@ pub enum Command {
     Identify {
         /// Output format.
         format: Format,
+        /// `--recover`, or a list option: what to print from a recovery search. `None` runs no search.
+        recover: Option<Lists>,
         /// Files, in order.
         files: Vec<OsString>,
     },
@@ -36,6 +39,8 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, Strin
     let mut format = Format::Json;
     let mut files = Vec::new();
     let mut literal = false;
+    let mut recover = false;
+    let mut lists = Lists::default();
     for a in args {
         // A file name need not be Unicode; an option is one of the fixed words below.
         let text = a.to_string_lossy();
@@ -49,13 +54,21 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, Strin
             "-V" | "--version" => return Ok(Command::Version),
             "--json" => format = Format::Json,
             "--text" | "-t" => format = Format::Text,
+            "--recover" => recover = true,
+            "--symbols" => lists.symbols = true,
+            "--exports" => lists.exports = true,
             other => return Err(format!("unknown option {other}")),
         }
     }
     if files.is_empty() {
         return Err("no file given".to_string());
     }
-    Ok(Command::Identify { format, files })
+    let recover = (recover || lists != Lists::default()).then_some(lists);
+    Ok(Command::Identify {
+        format,
+        recover,
+        files,
+    })
 }
 
 #[cfg(test)]
@@ -72,6 +85,7 @@ mod tests {
             p(&["a", "--text", "b"]),
             Ok(Command::Identify {
                 format: Format::Text,
+                recover: None,
                 files: vec!["a".into(), "b".into()]
             })
         );
@@ -79,6 +93,7 @@ mod tests {
             p(&["--json", "x"]),
             Ok(Command::Identify {
                 format: Format::Json,
+                recover: None,
                 files: vec!["x".into()]
             })
         );
@@ -92,7 +107,31 @@ mod tests {
             p(&["--", "--text"]),
             Ok(Command::Identify {
                 format: Format::Json,
+                recover: None,
                 files: vec!["--text".into()]
+            })
+        );
+    }
+
+    #[test]
+    fn a_list_option_implies_recovery() {
+        let lists = |a: &[&str]| match p(a) {
+            Ok(Command::Identify { recover, .. }) => recover,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(lists(&["--recover", "f"]), Some(Lists::default()));
+        assert_eq!(
+            lists(&["--symbols", "f"]),
+            Some(Lists {
+                symbols: true,
+                exports: false
+            })
+        );
+        assert_eq!(
+            lists(&["--exports", "f"]),
+            Some(Lists {
+                symbols: false,
+                exports: true
             })
         );
     }
