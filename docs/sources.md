@@ -354,6 +354,29 @@ read in full, not through a summarising fetcher; read to understand, nothing cop
   kernel, consistent with `facts-kallsyms` section 6), which is why the link base is the lowest *executable* load, here
   `0xffffffff81000000` over `0x1000000`.
 
+## ksymtab re-verified
+
+Read 2026-12-13 with curl from `https://raw.githubusercontent.com/torvalds/linux/<tag>/<path>`; GPL source, read only,
+nothing copied.
+
+| Fact | Path | Tags |
+|---|---|---|
+| Entry is value, name, namespace; prel32 `s32` of target minus field, else pointers; 4-byte alignment for prel32; names and the namespace (possibly `""`) in `__ksymtab_strings` | `include/linux/export-internal.h` | v6.5, v6.12, v7.3 |
+| `struct kernel_symbol`: two fields to v5.3, three from v5.4; CRC slot is `.long __crc_<sym>`, or `__crc_<sym> - .` with `CONFIG_MODULE_REL_CRCS` | `include/linux/export.h` | v4.19, v5.3, v5.4 |
+| CRC written as a literal `u32` by C code | `include/linux/export-internal.h` (absent at v5.18) | v5.19, v6.0 to v6.3 |
+| Relative CRC: the value is at the slot's address plus the slot's value | `kernel/module.c` `resolve_rel_crc`; `scripts/genksyms/genksyms.c` | v4.19, v5.3, v5.4 |
+| `MODULE_REL_CRCS` selected by powerpc only | `arch/powerpc/Kconfig` | v4.19, v5.4, v5.18 (gone at v5.19) |
+| `__ksymtab`, `__ksymtab_gpl`, `__kcrctab`, `__kcrctab_gpl`, `__ksymtab_strings` in that order with `__start_`/`__stop_` symbols and `SORT` | `include/asm-generic/vmlinux.lds.h` | v4.19, v5.3, v5.4 |
+| `__ksymtab`, `__kcrctab`, `__kflagstab`, `__ksymtab_strings`; no `_gpl` tables | `include/asm-generic/vmlinux.lds.h` | v7.3 |
+| `SYMBOL_FLAGS` byte per symbol from v7.1 (the `sec` argument is still there at v7.0) | `include/linux/export-internal.h`, `scripts/mod/modpost.c` | v7.0, v7.1, v7.3 |
+| `KSYM_FLAG_GPL_ONLY` = `1 << 0` | `include/linux/module_symbol.h` | v7.3 |
+| Loader `bsearch` over the names; flag and CRC arrays indexed like the entries | `kernel/module/main.c` `find_exported_symbol_in_section` | v7.3 |
+
+ELF section header and symbol fields: System V gABI (`gabi` `4.eheader`, `4.sheader`, `4.symtab`).
+
+Real inputs, held outside the repository: Alpine `7.3.7-virt` x86-64 `vmlinux` with its `System.map`, and a TinyCore
+`6.18.35` i386 `vmlinux` without one. No `Module.symvers`.
+
 ## Not read yet
 
 - LoongArch header at a pinned tag; ARM `head.S` zImage magic; arm 32-bit `head.S` (rate limited); legacy uImage multi-file

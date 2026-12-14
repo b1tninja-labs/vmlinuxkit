@@ -17,4 +17,6 @@
   `PT_NOTE` notes, with the Linux build salt, GNU build-id and Xen PVH notes decoded). The command prints the x86 loader, EFI
   handover and `kernel_info`, the PE section names, the RISC-V, devicetree and uImage headers, and for a `vmlinux` its link
   base, segments, notes and banner.
+- M5 slice (2026-12-13): `Ksymtab` reads `__ksymtab` (and `_gpl`, `__kcrctab`, `__kflagstab`) by section name or by a
+  search of the loaded bytes, and `find_ksym_strings` lists candidate string tables.
 - Nothing is published; `publish = false`.
