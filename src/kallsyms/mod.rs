@@ -358,6 +358,23 @@ impl<'a> Kallsyms<'a> {
         search::find(image, Some(base))
     }
 
+    /// The image the tables were found in.
+    #[cfg(feature = "alloc")]
+    pub(crate) const fn image(&self) -> &'a [u8] {
+        self.image
+    }
+
+    /// The address of the image's first byte, when the addresses were placed from it: the caller's base, or 0 for
+    /// image-relative addresses.
+    #[cfg(feature = "alloc")]
+    pub(crate) const fn image_base(&self) -> Option<u64> {
+        match (self.evidence.mapping, self.table) {
+            (Mapping::CallerBase, AddressTable::Place { delta, .. }) => Some(delta),
+            (Mapping::ImageRelative, _) => Some(0),
+            _ => None,
+        }
+    }
+
     /// The number of symbols.
     #[must_use]
     pub const fn len(&self) -> u32 {

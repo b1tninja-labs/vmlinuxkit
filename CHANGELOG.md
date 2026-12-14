@@ -39,6 +39,9 @@ Added:
 - The command's `--recover`, `--symbols` and `--exports`: read-only `kallsyms` and `__ksymtab`/`__kcrctab` reports, each
   table with its `method` (`header` or `heuristic`) and evidence, plus `init_uts_ns`, the embedded config's range and
   the version agreement.
+
+- Rebuilding a stripped image as an ELF file with symbols (`rebuild_elf`, `ElfModel`, `nm_symbol`), returned as a
+  `Vec<u8>`. A new default feature, `alloc`, gates it: it is the only part that allocates.
 - `vmlinux` section headers and `SHT_SYMTAB` (`Sections`, `SymbolTable`).
 - ARM `zImage` in `identify`, with the MZ EFI variant, header era and BE8/BE32 byte order; the EFI zboot and LoongArch
   headers; the section table and entry of an arm64 `Image` with an EFI stub.
@@ -60,6 +63,10 @@ Fixed:
 - A v6.2 or v6.3 zboot image with a non-gzip payload reported `SizeOfHeaders` as the uncompressed size: it now reports
   `SizeOfImage`, and `Payload::size_trailer` is `None`, because those releases append no size.
 - `find_xz_streams` could checksum the input hundreds of times over on hostile data.
+
+- `Kallsyms::find` on a 64-bit v4.6 to v6.19 layout with the count first (v6.4 on) and an odd number of symbols read
+  `relative_base` 4 bytes early: an ELF image was reported as having no address table, and a raw image got wrong
+  addresses.
 - Reading a devicetree or FIT was quadratic in the input when many properties shared a long name.
 - Many `PT_NOTE` headers over one region made the command print hundreds of megabytes for a small file.
 - A banner or `init_uts_ns` with a build version such as `#2-Alpine` lost the SMP and preempt flags and the timestamp.

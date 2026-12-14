@@ -597,3 +597,15 @@ image stores no base, and the search says nothing for the Alpine one.
   architectures other than x86, arm, arm64, RISC-V and LoongArch.
 - The `PE`/`COFF` text of `pe-format.json` for `.linux` and the other UKI sections (the stub's own `.setup`, `.compat`
   and `.sbat` are read, see above).
+
+## Rebuilt ELF (2026-12-13)
+
+Read through `primarysource` (`elf_read`, System V gABI 14th draft, status draft) before writing `src/rebuild.rs`:
+`4.eheader` (header layout, `e_type`, `EM_*`), `4.sheader` (section header layout, types, flags, the all-zero entry 0),
+`4.symtab` (entry layouts, `STB_*`, `STT_*`, locals first and `sh_info`, size 0 for unknown) and `5.pheader` (program
+header layout, `PT_LOAD` in `p_vaddr` order, `p_offset` congruent to `p_vaddr` modulo `p_align`). The mapping from `nm`
+letters to bindings and types is this crate's own. No source of `vmlinux-to-elf` was read.
+
+Real check: Alpine `7.3.7-virt` x86-64 `vmlinux` and its `System.map`, held outside the repository. The rebuilt file was
+read by a Python `struct` script, GNU readelf 2.47, llvm-readobj, objdump and nm (163722 symbols). `eu-elflint --gnu-ld`
+reports one point, which is true of the input too: `.init.text` is executable inside a segment without `PF_X`.

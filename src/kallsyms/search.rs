@@ -577,8 +577,9 @@ impl<'a> Search<'_, 'a> {
                     passed,
                 )
             };
-            // v4.6 to v6.19: offsets, relative_base, seqs.
-            let base_at = align_up(at + 4 * n, a);
+            // v4.6 to v6.19: offsets, relative_base, seqs. `relative_base` is a pointer and aligned as one: with an
+            // odd count, 4-byte alignment would read the padding and half of it.
+            let base_at = align_up(at + 4 * n, p);
             if let Some(base) = read_uint(d, base_at, self.e, pointer) {
                 let seqs = align_up(base_at + p, a);
                 for percpu in [false, true] {

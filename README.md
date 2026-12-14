@@ -34,12 +34,14 @@ On main and not released yet:
   field.
 - The command's `--recover` report of both, with `--symbols` and `--exports` lists; each table says whether it came from
   a header or a search.
+- A stripped image written back as an ELF file with a symbol table (`rebuild_elf`, `ElfModel`), returned as a
+  `Vec<u8>`; the crate writes no file. It needs the default `alloc` feature; without it the crate needs no allocator.
 - `init_uts_ns`, the embedded kernel config, a comparison of the version sources, FIT hash checking, and xz, `.lzma` and
   LZ4 headers.
 - The fixes listed under "Unreleased" in `CHANGELOG.md`, some of which change behaviour.
 
-The roadmap (`ROADMAP.md`) lists what is not built or not yet checked against a real input: rebuilding an ELF with
-symbols, and bzip2 and lzo headers among them.
+The roadmap (`ROADMAP.md`) lists what is not built or not yet checked against a real input: a rebuild command in the
+command-line tool, and bzip2 and lzo headers among them.
 
 ## Use
 

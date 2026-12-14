@@ -16,6 +16,11 @@ include = [
     "clippy.toml", "rustfmt.toml", "rust-toolchain.toml",
 ]
 
+[features]
+default = ["alloc"]
+# The one part that allocates: rebuilding an ELF file (`rebuild`). Without it the crate needs no allocator.
+alloc = []
+
 [workspace]
 members = ["cli"]
 resolver = "3"
