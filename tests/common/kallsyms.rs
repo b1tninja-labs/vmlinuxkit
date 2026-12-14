@@ -244,7 +244,14 @@ pub fn symbols_for(spec: &Spec) -> Vec<Sym> {
     } else {
         0xc100_0000
     };
-    symbols(700, text, spec.encoding == Encoding::Percpu)
+    let mut syms = symbols(700, text, spec.encoding == Encoding::Percpu);
+    // Before v6.1 a length was one byte and a name under 128 characters.
+    if !spec.seqs {
+        for s in &mut syms {
+            s.name.truncate(100);
+        }
+    }
+    syms
 }
 
 #[allow(clippy::too_many_lines, clippy::many_single_char_names)]

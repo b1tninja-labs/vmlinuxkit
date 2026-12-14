@@ -17,4 +17,8 @@
   `PT_NOTE` notes, with the Linux build salt, GNU build-id and Xen PVH notes decoded). The command prints the x86 loader, EFI
   handover and `kernel_info`, the PE section names, the RISC-V, devicetree and uImage headers, and for a `vmlinux` its link
   base, segments, notes and banner.
+- M4 kallsyms (2026-12-13): `Kallsyms::find` / `find_with_base` recover the symbol table from a stripped `vmlinux` or
+  raw image (every layout from before v4.6 to v7.x, both byte orders, 32 and 64-bit) and report the evidence; symbols
+  are decoded lazily with no allocation. Checked against `System.map` on a 7.3 x86-64 kernel; older layouts on synthetic
+  images only, and their rows stay open.
 - Nothing is published; `publish = false`.

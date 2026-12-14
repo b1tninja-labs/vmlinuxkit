@@ -354,6 +354,36 @@ read in full, not through a summarising fetcher; read to understand, nothing cop
   kernel, consistent with `facts-kallsyms` section 6), which is why the link base is the lowest *executable* load, here
   `0xffffffff81000000` over `0x1000000`.
 
+## kallsyms layouts re-verified at pinned tags (2026-12-13)
+
+Read with curl from `https://raw.githubusercontent.com/torvalds/linux/<tag>/<path>`, to understand only; nothing copied.
+
+| Files | Tags read | What was taken |
+|---|---|---|
+| `scripts/kallsyms.c` | v4.5, v4.6, v4.19, v4.20, v6.1, v6.2, v6.3, v6.4, v6.10, v6.11, v6.12, v6.14, v6.15, v6.19, v7.0, v7.3 | table order, field widths, alignment (`.align` to v6.1, `.balign` 8 or 4 to v6.19, `.balign 4` from v7.0), length prefix, address encodings, `seqs_of_names` sort key |
+| `kernel/kallsyms.c` | the same tags | how each encoding is read back (`kallsyms_sym_address`, `kallsyms_expand_symbol`) |
+| `kernel/kallsyms_internal.h` | v7.3 | types: count and markers `unsigned int`, offsets `int` |
+| `scripts/link-vmlinux.sh` | v7.0, v7.3 | `--pc-relative` is passed for 64-bit or relocatable kernels |
+| `init/main.c` | v6.18 | the message `initcall_blacklist requires CONFIG_KALLSYMS` is in the `#else` of `CONFIG_KALLSYMS` |
+
+Facts the code rests on, beyond `facts-kallsyms` section 1:
+
+- Count and markers are pointer-width before v4.20 (`PTR`) and `u32` from v4.20.
+- `relative_base` is the lowest non-absolute address (v4.6 to v6.14, so with per-CPU symbols the first relative entry is
+  -1) and the first symbol's address from v6.15 (so the first offset is 0).
+- From v7.0 an entry is `_text - . + (address - _text)`, that is the address minus the entry's own address; a
+  non-relocatable 32-bit kernel stores the address.
+- `seqs_of_names` orders by name, then address, then address-order index. v6.2 and v6.3 compare names cut at the first
+  `.` when built with Clang LTO.
+
+Real kernels used (files outside the repository, never committed):
+
+| Kernel | Layout | Ground truth | Result |
+|---|---|---|---|
+| Alpine 7.3.7-virt x86-64, inflated `vmlinux` | v7.0 on, place-relative | its `System.map` | 163722 symbols equal in type, name and address; 4 `A` symbols of the map excluded (the generator drops them); also equal when its first load segment is read as a raw image with the base given |
+| WSL2 6.6.87.2 x86-64, inflated `vmlinux` | v6.4 to v6.14, per-CPU offsets | none; self-consistency only | 186378 symbols, name index verified, `_text` equals the link base, `linux_banner` points at the banner |
+| TinyCore 6.18.35 i386, inflated `vmlinux` | built without `CONFIG_KALLSYMS` | negative control | `NoTokenTable`, as for the two compressed `vmlinuz` files |
+
 ## Not read yet
 
 - LoongArch header at a pinned tag; ARM `head.S` zImage magic; arm 32-bit `head.S` (rate limited); legacy uImage multi-file
