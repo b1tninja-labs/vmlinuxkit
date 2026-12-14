@@ -10,7 +10,8 @@ Changes that alter behaviour since 0.2.0:
 Fixed:
 
 - A small `vmlinux` header in front of a large build salt made the command print six times the file size and use
-  gigabytes of memory (1.5 GB of output and 3.5 to 5.5 GB at peak for a 250 MiB file).- A raw 32-bit image whose `relative_base` is padded to 16 bytes (arm, MIPS and PowerPC up to v4.20) was reported
+  gigabytes of memory (1.5 GB of output and 3.5 to 5.5 GB at peak for a 250 MiB file).
+- A raw 32-bit image whose `relative_base` is padded to 16 bytes (arm, MIPS and PowerPC up to v4.20) was reported
   with 8-byte pointers when little-endian, so the command searched its exports as a 64-bit image and `rebuild_elf`
   wrote a 64-bit file. Big-endian, it was `Ambiguous`, or for some link addresses reported with wrong 64-bit
   addresses.
