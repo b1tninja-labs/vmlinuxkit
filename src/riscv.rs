@@ -3,6 +3,7 @@ use crate::bytes::{slice, u32_le, u64_le};
 
 /// The 64-byte RISC-V `Image` header (`Documentation/arch/riscv/boot-image-header`, version 0.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RiscvHeader {
     /// The first code word; `MZ` in its low half when the image is also an EFI stub.
     pub code0: u32,

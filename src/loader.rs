@@ -9,6 +9,7 @@ use crate::x86::X86Setup;
 /// with the real id minus `0x10` in `ext_loader_type`, and `ext_loader_ver` supplies the version bits above
 /// the nibble.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BootLoader {
     /// `type_of_loader` as stored.
     pub raw: u8,

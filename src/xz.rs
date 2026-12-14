@@ -113,6 +113,7 @@ impl XzStreamHeader {
 
 /// The 12-byte Stream Footer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct XzStreamFooter {
     /// The Check the Stream Flags name.
     pub check: XzCheck,
@@ -146,6 +147,7 @@ impl XzStreamFooter {
 
 /// One whole Stream: its two ends, and where the Index starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct XzStream {
     /// The Stream Header.
     pub header: XzStreamHeader,

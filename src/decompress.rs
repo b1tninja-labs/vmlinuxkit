@@ -8,6 +8,7 @@ use crate::bytes::u32_le;
 use crate::lzma::LzmaHeader;
 use crate::payload::{Compression, Payload, PayloadFormat};
 use crate::validate::{ValidateError, Validated, validate_payload};
+use crate::zboot::{ZbootHeader, is_size_of_headers};
 use crate::zstd::ZstdFrameHeader;
 use core::fmt;
 
@@ -174,7 +175,8 @@ pub fn decompress_into<'b, D: Decompressor + ?Sized>(
 impl Payload {
     /// The uncompressed size that the kernel build appends after a stream: the little-endian `u32` that follows
     /// this range in `image`. `None` for gzip, whose stream ends in its own size, for a payload that is not a
-    /// compressed stream, and when the four bytes are not inside `image`.
+    /// compressed stream, for a v6.2 or v6.3 zboot image (which appends words of the kernel's PE header instead; see
+    /// [`crate::ZbootHeader::uncompressed_size`]), and when the four bytes are not inside `image`.
     ///
     /// Meant for a payload this crate located (an x86 `bzImage` or an EFI zboot image); for a range the caller
     /// built it reads whatever follows. The value is the image's claim, not a checked fact.
@@ -182,7 +184,8 @@ impl Payload {
     pub fn size_trailer(&self, image: &[u8]) -> Option<u32> {
         match self.format {
             PayloadFormat::Compressed(c) if c != Compression::Gzip => {
-                u32_le(image, self.offset.checked_add(self.length)?).ok()
+                let word = u32_le(image, self.offset.checked_add(self.length)?).ok()?;
+                (!(ZbootHeader::is_present(image) && is_size_of_headers(word))).then_some(word)
             }
             _ => None,
         }

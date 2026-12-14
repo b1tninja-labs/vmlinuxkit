@@ -18,6 +18,7 @@ pub enum PageSize {
 
 /// The 64-byte arm64 `Image` header (`Documentation/arch/arm64/booting`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Arm64Header {
     /// The first code word (offset 0); `MZ` in its low half when the image is also an EFI stub.
     pub code0: u32,

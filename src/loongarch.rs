@@ -8,6 +8,7 @@ use crate::zboot::LINUX_PE_MAGIC;
 
 /// The header of a `LoongArch` kernel image. All fields are little-endian.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LoongArchHeader {
     /// The kernel entry point (a physical address), offset 8.
     pub kernel_entry: u64,

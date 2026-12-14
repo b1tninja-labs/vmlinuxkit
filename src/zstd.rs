@@ -16,6 +16,7 @@ pub const ZSTD_MAGIC: u32 = 0xFD2F_B528;
 
 /// The header of one Zstandard frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ZstdFrameHeader {
     /// `Single_Segment_Flag`: the data is regenerated in one continuous segment, and the window
     /// descriptor byte is absent.

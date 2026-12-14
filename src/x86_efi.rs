@@ -6,6 +6,7 @@ use crate::x86::X86Setup;
 /// Where the deprecated EFI handover protocol enters the kernel, as offsets from the start of the
 /// protected-mode image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EfiHandover {
     /// `handover_offset`, when `XLF_EFI_HANDOVER_32` is set.
     pub entry_32: Option<u64>,

@@ -22,6 +22,7 @@ const OPT_PE32_PLUS: u16 = 0x20b;
 
 /// One section header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PeSection {
     name: [u8; 8],
     /// `VirtualSize`.
@@ -58,6 +59,7 @@ impl PeSection {
 
 /// The headers of a PE/COFF image and a view of its section table.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PeImage<'a> {
     data: &'a [u8],
     table: usize,
@@ -192,6 +194,7 @@ impl<'a> PeImage<'a> {
 
 /// One `.compat` entry: another machine type the image can run as, and its entry point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CompatEntry {
     /// The PE machine type (0x14c for the IA-32 entry of an x86-64 kernel).
     pub machine: u16,

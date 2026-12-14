@@ -66,6 +66,7 @@ pub enum Arch {
 
 /// The answer `file(1)` would give for a kernel image, as data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Report<'a> {
     /// What the image is.
     pub kind: Kind,

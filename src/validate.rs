@@ -19,6 +19,7 @@ pub enum ImageClass {
 
 /// A decompressed payload that is a kernel, with what [`identify`] read from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Validated<'a> {
     /// The class.
     pub class: ImageClass,
@@ -28,6 +29,7 @@ pub struct Validated<'a> {
 
 /// A decompressed payload that is not a kernel: what it looked like instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ValidateError {
     /// What [`identify`] made of the bytes. [`Kind::Unknown`] means no signature matched.
     pub seen: Kind,

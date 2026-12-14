@@ -31,6 +31,7 @@ const NOTE_HEADER: usize = 12;
 
 /// One program header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Segment {
     /// `p_type`.
     pub kind: u32,
@@ -358,6 +359,7 @@ impl<'a> Notes<'a> {
 
 /// One ELF note: an owner name, a type and a descriptor. The type has meaning only with the name (gABI).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Note<'a> {
     /// The owner name without its terminating NUL (`Linux`, `Xen`, `GNU`).
     pub name: &'a [u8],

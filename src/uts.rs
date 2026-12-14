@@ -16,6 +16,7 @@ const SYSNAME: &[u8] = b"Linux\0";
 
 /// One `struct new_utsname` found in an image. Every field is printable ASCII, without its NUL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct UtsName<'a> {
     /// Offset of `sysname` in the slice that was searched.
     pub offset: usize,

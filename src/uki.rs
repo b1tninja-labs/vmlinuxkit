@@ -116,6 +116,7 @@ impl SectionKind {
 
 /// One section of a UKI or addon with the bytes it holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct UkiSection<'a> {
     /// Position in the section table.
     pub index: u16,
@@ -279,6 +280,7 @@ impl<'a> Uki<'a> {
 
 /// The view of a UKI under one selected profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Profile<'a> {
     uki: Uki<'a>,
     /// The profile number (`@N`).
@@ -430,6 +432,7 @@ pub enum UnameCheck {
 /// The type #2 boot entry fields derived from a UKI (Boot Loader Specification, "Type #2 EFI Unified Kernel Images":
 /// `PRETTY_NAME=` and `VERSION_ID=` of `.osrel` as `title` and `version`, `.cmdline` instead of `options`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Bls<'a> {
     /// `PRETTY_NAME` of `.osrel`.
     pub title: Option<OsValue<'a>>,

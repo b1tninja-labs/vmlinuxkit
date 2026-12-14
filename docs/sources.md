@@ -462,12 +462,21 @@ property is four big-endian bytes. SHA-1 and SHA-256 (FIPS 180-4) are not implem
 
 Kernel files of `torvalds/linux` (curl, read to understand, nothing copied).
 
-- **EFI zboot** (`drivers/firmware/efi/libstub/zboot-header.S` at **v6.1**, **v6.6**, **v6.12**, **v6.18** and master):
+- **EFI zboot** (`drivers/firmware/efi/libstub/zboot-header.S` at **v6.1** to **v6.4**, **v6.6**, **v6.12**, **v6.13**,
+  **v6.18** and master):
   `MZ_MAGIC` as a `.long`, `"zimg"` at 4, payload offset at 8, payload size at 0xC (`gzdata_size - ZBOOT_SIZE_LEN`), two
-  reserved words, the NUL-terminated compression type at 0x18, `LINUX_PE_MAGIC` at 0x38 (from v6.6; v6.1 has only
+  reserved words, the NUL-terminated compression type at 0x18, `LINUX_PE_MAGIC` at 0x38 (from v6.2; v6.1 has only
   padding there) and the PE header offset at 0x3C. `Makefile.zboot` (v6.12): the types are `gzip`, `lz4`, `lzma`,
   `lzo`, `xzkern`, `zstd22`; every format but gzip has the uncompressed size appended as a `le32` that the size field
   leaves out; `zboot.c` (v6.12) reads the allocation size from the last four bytes of the data.
+- **`Makefile.zboot` by release** (re-read 2026-12-13 at v6.1, v6.2, v6.3, v6.4, v6.12 and v6.13, with
+  `scripts/Makefile.lib` at v6.2 and v6.3). v6.13: the type is `gzip` unless `CONFIG_KERNEL_ZSTD`, when it is `zstd`
+  (was `zstd22`; the method is still `zstd22_with_size`, four size bytes). v6.2 and v6.3: `compwithsize` runs the plain
+  compressor (no `_with_size`) and appends three `le32` words of the compressed kernel's PE header, `SizeOfHeaders`
+  (file offset 148), `SizeOfCode` (92) and `SizeOfImage` (144), for every type including gzip; `zboot-header.S` leaves
+  all 12 bytes out of the payload size and `zboot.c` takes the allocation size from the last word. `SizeOfHeaders` is
+  the aligned end of the header: `efi-header.S` at v6.3 aligns it to `SEGMENT_ALIGN` (arm64), 0x10000 (LoongArch) or
+  0x1000 (RISC-V), so a first word of at most 64 KiB and a multiple of 512 marks this layout.
 - **`LINUX_PE_MAGIC`** is 0x818223cd (`include/linux/pe.h`, v6.12), "at offset 0x38 into the MS-DOS header".
 - **LoongArch** (`arch/loongarch/kernel/head.S` at **v6.6**, **v6.12**, **v6.18** and master, with
   `Documentation/arch/loongarch/booting.rst` v6.12): `MZ` at 0, entry at 8, size at 0x10, load offset at 0x18,

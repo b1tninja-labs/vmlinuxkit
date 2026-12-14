@@ -43,6 +43,7 @@ const SYM64: usize = 24;
 
 /// One section header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Section {
     /// `sh_name`, an offset into the section name string table.
     pub name_offset: u32,
@@ -328,6 +329,7 @@ impl<'a> Sections<'a> {
 
 /// One symbol table entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ElfSymbol {
     /// `st_name`, an offset into the symbol string table.
     pub name_offset: u32,

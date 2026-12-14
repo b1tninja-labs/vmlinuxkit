@@ -194,6 +194,7 @@ impl<'a> Fit<'a> {
 
 /// One configuration node: which images boot together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Configuration<'a> {
     /// The unit name.
     pub name: &'a str,
@@ -256,8 +257,8 @@ pub enum ImageData<'a> {
     },
     /// `data-position` and `data-size`: at a fixed offset from the start of the FIT.
     Position {
-        /// The offset from the start of the FIT. (The field keeps its 0.1.0 name; it is not a memory address.)
-        address: u64,
+        /// The offset from the start of the FIT.
+        offset: u64,
         /// Size of the data.
         size: u64,
     },
@@ -267,6 +268,7 @@ pub enum ImageData<'a> {
 
 /// One image node.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct FitImage<'a> {
     /// The unit name.
     pub name: &'a str,
@@ -295,9 +297,9 @@ impl<'a> FitImage<'a> {
         let size = cells_prop(&n, "data-size")?;
         // The order of U-Boot's `fit_image_get_data` (`boot/image-fit.c`, v2025.10): `data-position`, then
         // `data-offset`, then the `data` property.
-        let data = if let Some(address) = cells_prop(&n, "data-position")? {
+        let data = if let Some(offset) = cells_prop(&n, "data-position")? {
             ImageData::Position {
-                address,
+                offset,
                 size: size.ok_or(Error::Malformed)?,
             }
         } else if let Some(offset) = cells_prop(&n, "data-offset")? {
@@ -349,8 +351,8 @@ impl<'a> FitImage<'a> {
                     .ok_or(Error::OutOfRange)?;
                 self.range(start, size)
             }
-            ImageData::Position { address, size } => {
-                let start = usize::try_from(address).map_err(|_| Error::OutOfRange)?;
+            ImageData::Position { offset, size } => {
+                let start = usize::try_from(offset).map_err(|_| Error::OutOfRange)?;
                 self.range(start, size)
             }
             ImageData::Absent => Err(Error::Missing),
@@ -432,6 +434,7 @@ impl<'a> Iterator for Images<'a> {
 
 /// A hash node declared on an image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Hash<'a> {
     /// The unit name (`hash-1`).
     pub name: &'a str,

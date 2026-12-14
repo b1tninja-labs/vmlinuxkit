@@ -5,6 +5,7 @@ use crate::payload::{Compression, Payload, PayloadFormat, SIZE_TRAILER, sniff_pa
 #[allow(clippy::struct_excessive_bools)] // one bool per documented flag bit
 /// The decoded `loadflags` byte (offset 0x211).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LoadFlags {
     /// The raw byte.
     pub raw: u8,
@@ -23,6 +24,7 @@ pub struct LoadFlags {
 #[allow(clippy::struct_excessive_bools)] // one bool per documented flag bit
 /// The decoded `xloadflags` word (offset 0x236, protocol 2.12 and later).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct XLoadFlags {
     /// The raw word.
     pub raw: u16,
@@ -41,6 +43,7 @@ pub struct XLoadFlags {
 /// The x86 real-mode setup header of a `bzImage`/`zImage`, with every field that a given boot protocol
 /// version did not yet have left as `None` (`Documentation/arch/x86/boot`, version 2.15 and earlier).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct X86Setup<'a> {
     /// Boot protocol version, `(major << 8) + minor` (0x020f is 2.15).
     pub protocol: u16,

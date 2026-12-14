@@ -20,6 +20,7 @@ const RESERVED: u8 = 0xe0;
 
 /// The header of one gzip member.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GzipHeader<'a> {
     /// The raw FLG byte.
     pub flags: u8,
@@ -154,6 +155,7 @@ impl GzipTrailer {
 
 /// A single gzip member: its header and its trailer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GzipMember<'a> {
     /// The header.
     pub header: GzipHeader<'a>,

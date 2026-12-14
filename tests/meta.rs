@@ -8,9 +8,9 @@
 
 use vmlinuxkit::{
     Agreement, Banner, Compression, DecompressError, Decompressor, Error, IkConfigError,
-    MAX_BANNER, MAX_IKCONFIG, Output, Preempt, UTS_FIELD, UTS_NAME_LEN, XzRange, config_heading,
-    find_banner, find_banners, find_ikconfig, find_uts_name, find_uts_names, find_xz_streams,
-    version_agreement,
+    MAX_BANNER, MAX_IKCONFIG, MAX_XZ_STREAM, Output, Preempt, UTS_FIELD, UTS_NAME_LEN, XzRange,
+    config_heading, find_banner, find_banners, find_ikconfig, find_uts_name, find_uts_names,
+    find_xz_streams, version_agreement,
 };
 
 /// Writes a banner from the description in `init/version-timestamp.c`: the pieces joined by the literal text
@@ -586,6 +586,102 @@ fn meta_ikheaders() {
     assert_eq!(find_xz_streams(&noise(1 << 16, 33)).count(), 0);
     // Many good headers with no footer are cut off, not followed for ever.
     assert_eq!(find_xz_streams(&one[..12].repeat(5_000)).count(), 0);
+}
+
+/// A stream header, `blocks` (a multiple of four bytes, not decoded by the search), an index with one record that
+/// covers them, and the footer (xz file format 1.2.1, sections 2.1 and 4).
+fn xz_around(blocks: &[u8]) -> Vec<u8> {
+    let flags = [0, 1];
+    let mut s = b"\xfd7zXZ\0".to_vec();
+    s.extend_from_slice(&flags);
+    s.extend_from_slice(&crc(&flags).to_le_bytes());
+    s.extend_from_slice(blocks);
+    let mut index = vec![0, 1];
+    let mut v = blocks.len();
+    while v >= 0x80 {
+        index.push(u8::try_from(v & 0x7f).unwrap() | 0x80);
+        v >>= 7;
+    }
+    index.push(u8::try_from(v).unwrap());
+    index.push(1);
+    index.resize(index.len().next_multiple_of(4), 0);
+    let sum = crc(&index);
+    index.extend_from_slice(&sum.to_le_bytes());
+    let backward = u32::try_from(index.len() / 4 - 1).unwrap();
+    s.extend_from_slice(&index);
+    s.extend_from_slice(&xz_footer(backward));
+    s
+}
+
+fn xz_footer(backward: u32) -> Vec<u8> {
+    let mut tail = backward.to_le_bytes().to_vec();
+    tail.extend_from_slice(&[0, 1]);
+    [&crc(&tail).to_le_bytes()[..], &tail, b"YZ"].concat()
+}
+
+#[test]
+fn meta_ikheaders_footer_cap() {
+    // Footers with a good CRC-32 and no index behind them, ahead of the real one: sixteen footers are tried.
+    for (fakes, found) in [(15, 1), (16, 0)] {
+        let s = xz_around(&xz_footer(0).repeat(fakes));
+        assert_eq!(find_xz_streams(&s).count(), found, "{fakes} false footers");
+    }
+}
+
+#[test]
+fn meta_ikheaders_start_cap() {
+    let one = unhex(XZ_ONE);
+    for (bare, found) in [(31, 1), (32, 0)] {
+        let d = [one[..12].repeat(bare), one.clone()].concat();
+        assert_eq!(find_xz_streams(&d).count(), found, "{bare} bare headers");
+    }
+}
+
+#[test]
+fn meta_ikheaders_stream_cap() {
+    // The header, the index and the footer of these streams take 36 bytes.
+    for (length, found) in [(MAX_XZ_STREAM, 1), (MAX_XZ_STREAM + 4, 0)] {
+        let s = xz_around(&vec![0; length - 36]);
+        assert_eq!(s.len(), length);
+        assert_eq!(find_xz_streams(&s).count(), found, "{length}");
+    }
+}
+
+#[test]
+fn meta_ikheaders_budget() {
+    // 32 headers, and at the end 16 footers that each claim an index reaching back to offset 1024. Unbounded,
+    // that is 512 CRC-32 passes over the whole input.
+    let one = unhex(XZ_ONE);
+    // The header carries the flags of `xz_footer`.
+    let mut d = xz_around(&[])[..12].repeat(32);
+    d.resize(1 << 20, 0);
+    for _ in 0..16 {
+        let at = d.len();
+        d.extend_from_slice(&xz_footer(u32::try_from((at - 1024) / 4 - 1).unwrap()));
+    }
+    let mut search = find_xz_streams(&d);
+    assert_eq!(search.next(), None);
+    assert!(search.budget_exhausted());
+
+    // An ordinary image does not come near the budget.
+    let d = [noise(100, 41), one.clone(), one].concat();
+    let mut search = find_xz_streams(&d);
+    assert_eq!(search.by_ref().count(), 2);
+    assert!(!search.budget_exhausted());
+}
+
+#[test]
+fn meta_ikconfig_start_cap() {
+    // A gzip header with a reserved flag bit does not parse; sixteen such starts are tried.
+    let bad = b"IKCFG_ST\x1f\x8b\x08\xe0";
+    let good = ikcfg(&gzip_stored(CONFIG));
+    let d = [bad.repeat(15), good.clone()].concat();
+    assert_eq!(
+        find_ikconfig(&d).expect("16th start").offset,
+        d.len() - good.len() + 8
+    );
+    let d = [bad.repeat(16), good].concat();
+    assert_eq!(find_ikconfig(&d).err(), Some(Error::Truncated));
 }
 
 #[test]

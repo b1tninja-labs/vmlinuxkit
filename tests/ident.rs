@@ -589,6 +589,8 @@ fn ident_zboot() {
         ("lzo", Compression::Lzo),
         ("xzkern", Compression::Xz),
         ("zstd22", Compression::Zstd),
+        // v6.13 and later.
+        ("zstd", Compression::Zstd),
     ] {
         let d = zboot(0xaa64, name, &other, 4);
         assert_eq!(identify(&d).zboot.unwrap().compression(), Some(c), "{name}");
@@ -614,7 +616,7 @@ fn ident_zboot() {
         Err(Error::Unsupported)
     );
 
-    // Before v6.6 there is no Linux PE magic.
+    // Before v6.2 there is no Linux PE magic.
     let mut old = zboot(0xaa64, "gzip", &gz, 0);
     put(&mut old, 0x38, &[0; 4]);
     let r = identify(&old);
@@ -665,3 +667,46 @@ fn ident_zboot() {
 #[test]
 #[ignore = "ident.other-arch: not built (M1); blocked on a source (docs/sources.md)"]
 fn ident_other_arch() {}
+
+/// At v6.2 and v6.3 `Makefile.zboot` appends no size: after the stream come the `SizeOfHeaders`, `SizeOfCode` and
+/// `SizeOfImage` words of the compressed kernel's PE header, and the payload size leaves all three out.
+#[test]
+fn ident_zboot_v6_2() {
+    let stream = [0x28, 0xb5, 0x2f, 0xfd, 1, 2, 3, 4];
+    let image = |headers: u32, code: u32, size: u32| {
+        let mut body = stream.to_vec();
+        for word in [headers, code, size] {
+            body.extend_from_slice(&word.to_le_bytes());
+        }
+        zboot(0xaa64, "zstd22", &body, 12)
+    };
+    // SizeOfHeaders is 64 KiB on arm64 and LoongArch, 4 KiB on RISC-V.
+    for headers in [0x1_0000, 0x1000] {
+        let d = image(headers, 0x0150_0000, 0x0220_0000);
+        let r = identify(&d);
+        assert_eq!(r.zboot.unwrap().uncompressed_size(&d), Ok(0x0220_0000));
+        let p = r.payload.unwrap();
+        assert_eq!((p.length, p.size_trailer(&d)), (8, None));
+    }
+    // Words that do not fit a PE header: the size is not known, and is not SizeOfHeaders.
+    for (code, size) in [
+        (0, 0x0220_0000),
+        (0x0300_0000, 0x0220_0000),
+        (u32::MAX, 0x0220_0000),
+    ] {
+        let d = image(0x1_0000, code, size);
+        let r = identify(&d);
+        assert_eq!(
+            r.zboot.unwrap().uncompressed_size(&d),
+            Err(Error::Unsupported)
+        );
+        assert_eq!(r.payload.unwrap().size_trailer(&d), None);
+    }
+    // The three words cut off.
+    let mut d = image(0x1_0000, 0x0150_0000, 0x0220_0000);
+    d.truncate(d.len() - 1);
+    assert_eq!(
+        identify(&d).zboot.unwrap().uncompressed_size(&d),
+        Err(Error::OutOfRange)
+    );
+}

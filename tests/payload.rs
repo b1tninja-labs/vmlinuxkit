@@ -1034,14 +1034,14 @@ fn payload_frame_lzma() {
         h.extend_from_slice(&dict.to_le_bytes());
         h.extend_from_slice(&[0xff; 8]);
         assert_eq!(
-            LzmaHeader::parse(&h),
-            Ok(LzmaHeader {
-                lc,
-                lp,
-                pb,
-                dictionary_size: dict,
-                uncompressed_size: None,
-            })
+            LzmaHeader::parse(&h).map(|p| (
+                p.lc,
+                p.lp,
+                p.pb,
+                p.dictionary_size,
+                p.uncompressed_size
+            )),
+            Ok((lc, lp, pb, dict, None))
         );
         for n in 0..LzmaHeader::LEN {
             assert_eq!(LzmaHeader::parse(&h[..n]), Err(Error::Truncated));
@@ -1147,20 +1147,18 @@ fn payload_frame_lz4() {
         let mut f = Lz4FrameHeader::MAGIC.to_vec();
         f.extend_from_slice(desc);
         f.extend_from_slice(&[0; 4]);
+        let h = Lz4FrameHeader::parse(&f).unwrap();
         assert_eq!(
-            Lz4FrameHeader::parse(&f),
-            Ok(Lz4FrameHeader {
-                block_independent: independent,
-                block_checksum: block_sum,
-                content_checksum: content_sum,
-                content_size: size,
-                dictionary_id: None,
-                block_max_size: max,
-                header_checksum: hc,
-                data_offset: 4 + desc.len(),
-            }),
+            (h.block_independent, h.block_checksum, h.content_checksum),
+            (independent, block_sum, content_sum),
             "{desc:02x?}"
         );
+        assert_eq!(
+            (h.content_size, h.dictionary_id, h.block_max_size),
+            (size, None, max),
+            "{desc:02x?}"
+        );
+        assert_eq!((h.header_checksum, h.data_offset), (hc, 4 + desc.len()));
         for n in 0..4 + desc.len() {
             assert_eq!(Lz4FrameHeader::parse(&f[..n]), Err(Error::Truncated));
         }

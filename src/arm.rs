@@ -25,6 +25,7 @@ pub enum ArmEra {
 /// the magic, start, end and table words with `ZIMAGE_MAGIC` so that they still read little-endian, while the two
 /// literal words of `head.S` (the endianness flag and the marker) are stored big-endian.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ArmZImage {
     /// Byte order the kernel was built for.
     pub endian: Endian,
@@ -158,6 +159,7 @@ impl ArmZImage {
 /// A devicetree appended to a zImage (`CONFIG_ARM_APPENDED_DTB`): where it starts and how long its
 /// header says it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AppendedDtb {
     /// File offset of the devicetree, which is the zImage's own end (`_edata`).
     pub offset: usize,

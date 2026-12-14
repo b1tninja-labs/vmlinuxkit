@@ -21,6 +21,7 @@ const SKIPPABLE_MAGIC: u32 = 0x184D_2A50;
 
 /// The descriptor of one LZ4 frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Lz4FrameHeader {
     /// Blocks can be decompressed independently of each other.
     pub block_independent: bool,

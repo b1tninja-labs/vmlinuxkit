@@ -20,6 +20,7 @@ pub enum Agreement {
 
 /// The pairwise answer for the four places a version is stated. A field is named for the two it compares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct VersionAgreement {
     /// The setup header's `kernel_version` string and the banner.
     pub header_banner: Agreement,
