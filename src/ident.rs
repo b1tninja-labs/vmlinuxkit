@@ -1,4 +1,5 @@
 use crate::Error;
+use crate::arm::ArmZImage;
 use crate::arm64::Arm64Header;
 use crate::bytes::Endian;
 use crate::elf::ElfHeader;
@@ -22,6 +23,8 @@ pub enum Kind {
     Arm64Image,
     /// A RISC-V `Image`, with or without an EFI stub.
     RiscvImage,
+    /// A 32-bit ARM `zImage`, with or without an EFI stub.
+    ArmZImage,
     /// A flattened devicetree blob that is not a FIT.
     Fdt,
     /// A flattened image tree: a devicetree with `/images` and `/configurations`.
@@ -75,6 +78,8 @@ pub struct Report<'a> {
     pub arm64: Option<Arm64Header>,
     /// The RISC-V header.
     pub riscv: Option<RiscvHeader>,
+    /// The 32-bit ARM `zImage` header words.
+    pub arm_zimage: Option<ArmZImage>,
     /// The devicetree header (for a plain devicetree and for a FIT).
     pub fdt: Option<FdtHeader>,
     /// The ELF header.
@@ -100,6 +105,7 @@ impl Report<'_> {
             x86: None,
             arm64: None,
             riscv: None,
+            arm_zimage: None,
             fdt: None,
             elf: None,
             efi_stub: None,
@@ -125,7 +131,7 @@ fn arch_of_pe(machine: u16) -> (Arch, Option<u8>) {
     match machine {
         0x14c => (Arch::X86, Some(32)),
         0x8664 => (Arch::X86, Some(64)),
-        0x1c0 | 0x1c4 => (Arch::Arm, Some(32)),
+        0x1c0 | 0x1c2 | 0x1c4 => (Arch::Arm, Some(32)),
         0xaa64 => (Arch::Arm64, Some(64)),
         0x5064 => (Arch::RiscV, Some(64)),
         0x6264 => (Arch::LoongArch, Some(64)),
@@ -138,7 +144,8 @@ fn arch_of_pe(machine: u16) -> (Arch, Option<u8>) {
 /// The probes run in a fixed order: the x86 setup signature (so a `bzImage` whose first bytes are an
 /// EFI stub's `MZ` is still an x86 kernel), the arm64 magic, the RISC-V magic, an ELF header, the
 /// devicetree magic (a FIT is a devicetree with `/images` and `/configurations`), a bare PE image, then a
-/// compressed wrapper. Anything else is [`Kind::Unknown`]. A signature that matches but whose header
+/// compressed wrapper. The 32-bit ARM `zImage` magic at 0x24 is probed after the signatures at offset 0 and
+/// before a bare PE image, so an EFI-stub `zImage` is a `zImage`. Anything else is [`Kind::Unknown`]. A signature that matches but whose header
 /// is cut short still gives that kind, with the reason in [`Report::issue`].
 #[must_use]
 pub fn identify(d: &[u8]) -> Report<'_> {
@@ -160,6 +167,9 @@ pub fn identify(d: &[u8]) -> Report<'_> {
     }
     if UImageHeader::is_present(d) {
         return uimage_report(d);
+    }
+    if ArmZImage::is_present(d) {
+        return arm_zimage_report(d, pe);
     }
     if let Some(p) = pe {
         let mut r = Report::empty(Kind::Pe);
@@ -237,6 +247,23 @@ fn riscv_report(h: RiscvHeader, pe: Option<PeHeader>) -> Report<'static> {
         Endian::Little
     });
     r.riscv = Some(h);
+    r
+}
+
+fn arm_zimage_report(d: &[u8], pe: Option<PeHeader>) -> Report<'static> {
+    let mut r = Report::empty(Kind::ArmZImage);
+    if let Some(p) = pe {
+        apply_pe(&mut r, p);
+    }
+    r.arch = Some(Arch::Arm);
+    r.bits = Some(32);
+    match ArmZImage::parse(d) {
+        Ok(h) => {
+            r.endian = Some(h.endian);
+            r.arm_zimage = Some(h);
+        }
+        Err(e) => r.issue = Some(e),
+    }
     r
 }
 

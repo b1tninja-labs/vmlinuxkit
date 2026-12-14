@@ -2,13 +2,14 @@
 
 use crate::extra::{Extra, hex};
 use std::fmt::Write;
-use vmlinuxkit::{Arch, Endian, Kind, KnownNote, PayloadFormat, Preempt, Report};
+use vmlinuxkit::{Arch, ArmEra, Endian, Kind, KnownNote, PayloadFormat, Preempt, Report};
 
 fn describe(r: &Report<'_>) -> String {
     match r.kind {
         Kind::X86Boot => "x86 Linux kernel boot image (bzImage)".to_string(),
         Kind::Arm64Image => "arm64 Linux kernel Image".to_string(),
         Kind::RiscvImage => "RISC-V Linux kernel Image".to_string(),
+        Kind::ArmZImage => "ARM Linux kernel boot image (zImage)".to_string(),
         Kind::Fdt => "flattened devicetree blob".to_string(),
         Kind::Fit => "flattened image tree (FIT)".to_string(),
         Kind::UImage => "U-Boot legacy uImage".to_string(),
@@ -75,6 +76,28 @@ fn more(o: &mut String, r: &Report<'_>, data: &[u8], extra: &Extra<'_>) {
             h.text_offset,
             h.image_size
         );
+    }
+    if let Some(h) = &r.arm_zimage {
+        let era = match h.era() {
+            ArmEra::Before3_17 => "before 3.17",
+            ArmEra::From3_17 => "3.17 to 4.14",
+            ArmEra::From4_15 => "4.15 or later",
+            _ => "other",
+        };
+        let _ = writeln!(
+            o,
+            "  zImage header: kernel {era}, {:#x} to {:#x}{}",
+            h.start,
+            h.end,
+            if h.be8 { ", BE8" } else { "" }
+        );
+        if let Ok(Some(t)) = h.appended_dtb(data) {
+            let _ = writeln!(
+                o,
+                "  appended devicetree: at {:#x}, {} bytes",
+                t.offset, t.length
+            );
+        }
     }
     if let Some(h) = &r.fdt {
         let _ = writeln!(

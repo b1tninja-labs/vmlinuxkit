@@ -3,8 +3,8 @@
 use crate::extra::{Extra, hex, known_name};
 use std::fmt::Write;
 use vmlinuxkit::{
-    Arch, Compression, ElfType, Endian, Kind, KnownNote, PageSize, PayloadFormat, Preempt, Report,
-    X86Setup,
+    Arch, ArmEra, Compression, ElfType, Endian, Kind, KnownNote, PageSize, PayloadFormat, Preempt,
+    Report, X86Setup,
 };
 
 fn string(out: &mut String, s: &str) {
@@ -43,6 +43,7 @@ fn kind(k: Kind) -> String {
         Kind::X86Boot => "x86-boot".into(),
         Kind::Arm64Image => "arm64-image".into(),
         Kind::RiscvImage => "riscv-image".into(),
+        Kind::ArmZImage => "arm-zimage".into(),
         Kind::Fdt => "fdt".into(),
         Kind::Fit => "fit".into(),
         Kind::UImage => "uimage".into(),
@@ -135,6 +136,15 @@ fn x86_extra(o: &mut String, x: &X86Setup<'_>, extra: &Extra<'_>) {
     if let Some(e) = extra.kernel_info_issue {
         o.push_str(",\"kernel_info_issue\":");
         string(o, &e.to_string());
+    }
+}
+
+fn era(e: ArmEra) -> &'static str {
+    match e {
+        ArmEra::Before3_17 => "before-3.17",
+        ArmEra::From3_17 => "3.17-to-4.14",
+        ArmEra::From4_15 => "4.15-or-later",
+        _ => "other",
     }
 }
 
@@ -263,7 +273,7 @@ fn banner_block(o: &mut String, b: &vmlinuxkit::Banner<'_>) {
     o.push('}');
 }
 
-/// The blocks that appear only when the image has them: riscv, fdt, uimage, vmlinux and banner.
+/// The blocks that appear only when the image has them: riscv, `arm_zimage`, fdt, uimage, vmlinux and banner.
 fn optional(o: &mut String, r: &Report<'_>, data: &[u8], extra: &Extra<'_>) {
     if let Some(h) = &r.riscv {
         let _ = write!(
@@ -276,6 +286,36 @@ fn optional(o: &mut String, r: &Report<'_>, data: &[u8], extra: &Extra<'_>) {
             h.big_endian,
             h.pe_offset
         );
+    }
+    if let Some(h) = &r.arm_zimage {
+        let _ = write!(
+            o,
+            ",\"arm_zimage\":{{\"era\":\"{}\",\"be8\":{},\"start\":\"{:#x}\",\"end\":\"{:#x}\",\"table_offset\":",
+            era(h.era()),
+            h.be8,
+            h.start,
+            h.end
+        );
+        if h.marker_ok {
+            let _ = write!(o, "{}", h.table_offset);
+        } else {
+            o.push_str("null");
+        }
+        match h.appended_dtb(data) {
+            Ok(Some(t)) => {
+                let _ = write!(
+                    o,
+                    ",\"appended_dtb\":{{\"offset\":{},\"length\":{}}}}}",
+                    t.offset, t.length
+                );
+            }
+            Ok(None) => o.push_str(",\"appended_dtb\":null}"),
+            Err(e) => {
+                o.push_str(",\"appended_dtb\":null,\"appended_dtb_issue\":");
+                string(o, &e.to_string());
+                o.push('}');
+            }
+        }
     }
     if let Some(h) = &r.fdt {
         let _ = write!(

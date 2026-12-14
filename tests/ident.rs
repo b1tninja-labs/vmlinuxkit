@@ -374,9 +374,78 @@ fn ident_riscv() {
     }
 }
 
+/// The words of a zImage from `head.S` (v6.12): the magic at 0x24, start, end, the flag, the marker, the table.
+fn arm_zimage(flag_be: bool, magic_be: bool) -> Vec<u8> {
+    let w = |v: u32| {
+        if magic_be {
+            v.to_be_bytes()
+        } else {
+            v.to_le_bytes()
+        }
+    };
+    let mut b = vec![0u8; 0x100];
+    put(&mut b, 0x24, &w(0x016f_2818));
+    put(&mut b, 0x28, &w(0));
+    put(&mut b, 0x2c, &w(0x2000));
+    let lit = |v: u32| {
+        if flag_be {
+            v.to_be_bytes()
+        } else {
+            v.to_le_bytes()
+        }
+    };
+    put(&mut b, 0x30, &lit(0x0403_0201));
+    put(&mut b, 0x34, &lit(0x4545_4545));
+    put(&mut b, 0x38, &w(0x1000));
+    b
+}
+
 #[test]
-#[ignore = "ident.arm-zimage: not built (M1); blocked on confirming the magic (row arm.zimage.magic)"]
-fn ident_arm_zimage() {}
+fn ident_arm_zimage() {
+    for (flag_be, magic_be, endian) in [
+        (false, false, Endian::Little),
+        (true, false, Endian::Big), // BE8
+        (true, true, Endian::Big),  // BE32
+    ] {
+        let d = arm_zimage(flag_be, magic_be);
+        let r = identify(&d);
+        assert_eq!(r.kind, Kind::ArmZImage);
+        assert_eq!(
+            (r.arch, r.bits, r.endian),
+            (Some(Arch::Arm), Some(32), Some(endian))
+        );
+        assert_eq!(r.arm_zimage.unwrap().end, 0x2000);
+        assert_eq!((r.issue, r.efi_stub), (None, None));
+    }
+
+    // The EFI stub: `MZ` in the first word and a PE header at 0x40 (Thumb, 0x1c2) is still a zImage.
+    let mut d = arm_zimage(false, false);
+    put(&mut d, 0, b"MZ");
+    put(&mut d, 0x3c, &0x40u32.to_le_bytes());
+    put(&mut d, 0x40, b"PE\0\0");
+    put(&mut d, 0x44, &0x1c2u16.to_le_bytes());
+    let r = identify(&d);
+    assert_eq!((r.kind, r.arch), (Kind::ArmZImage, Some(Arch::Arm)));
+    assert_eq!(r.efi_stub.unwrap().machine, 0x1c2);
+    // The same file without the magic is a bare PE for Thumb.
+    put(&mut d, 0x24, &[0; 4]);
+    let r = identify(&d);
+    assert_eq!(
+        (r.kind, r.arch, r.bits),
+        (Kind::Pe, Some(Arch::Arm), Some(32))
+    );
+
+    // Cut short after the magic: the kind with the reason; before it: not a zImage.
+    let full = arm_zimage(false, false);
+    let r = identify(&full[..0x3b]);
+    assert_eq!(
+        (r.kind, r.issue, r.arm_zimage),
+        (Kind::ArmZImage, Some(Error::Truncated), None)
+    );
+    for len in 0..0x28 {
+        assert_eq!(identify(&full[..len]).kind, Kind::Unknown, "{len}");
+    }
+}
 
 // `ident.uimage` is built: its test lives in `tests/uimage.rs` beside the uImage fixture.
 
