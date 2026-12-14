@@ -438,6 +438,18 @@ impl<'a> SymbolTable<'a> {
         string_at(self.strings, s.name_offset)
     }
 
+    /// The name of a symbol when its terminator is within `cap` bytes: for a caller that compares every name of a
+    /// table against short ones, so that a long name costs `cap` and not [`MAX_NAME`].
+    pub(crate) fn name_up_to(&self, s: &ElfSymbol, cap: usize) -> Option<&'a [u8]> {
+        let start = usize::try_from(s.name_offset).ok()?;
+        let rest = self.strings.get(start..)?;
+        let window = rest.get(..cap).unwrap_or(rest);
+        window
+            .iter()
+            .position(|&b| b == 0)
+            .and_then(|n| window.get(..n))
+    }
+
     /// The section a symbol is defined in: `st_shndx`, or, when that is `SHN_XINDEX`, the matching word of the
     /// `SHT_SYMTAB_SHNDX` section. The reserved values (`SHN_ABS` and the like) are returned as they are.
     /// `None` when the index is past the table or the extended word is absent.
