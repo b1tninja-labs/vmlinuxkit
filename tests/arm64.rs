@@ -823,8 +823,51 @@ fn fit_image() {
 }
 
 #[test]
-#[ignore = "arm64.pe: not built (M7)"]
-fn arm64_pe() {}
+fn arm64_pe() {
+    // `head.S` and `efi-header.S` (v6.12): a `ccmp` whose low half is "MZ", `ARM\x64` at 0x38, the PE header
+    // offset at 0x3C, a PE32+ header for ARM64 with `.text` and `.data`.
+    let mut b = arm64(0, 0x2000, 0xa, 0x40);
+    put(&mut b, 0, &0xfa40_5a4du32.to_le_bytes());
+    b.resize(0x1200, 0);
+    let pe = pe32(
+        0xaa64,
+        0x1010,
+        &[(b".text", 0x1000, 0x100), (b".data", 0x1100, 0x100)],
+    );
+    put(&mut b, 0x40, &pe);
+    let h = Arm64Header::parse(&b).unwrap();
+    let img = h.efi_image(&b).unwrap().unwrap();
+    assert_eq!(
+        (
+            img.pe_offset,
+            img.machine,
+            img.optional_magic,
+            img.entry_rva
+        ),
+        (0x40, 0xaa64, 0x20b, 0x1010)
+    );
+    assert_eq!(img.section_count, 2);
+    assert_eq!(img.section(b".data").unwrap().pointer_to_raw_data, 0x1100);
+    assert_eq!(img.entry_file_offset(), Some(0x1010));
+
+    // No "MZ": no EFI stub, whatever the word at 0x3C says.
+    let mut plain = b.clone();
+    put(&mut plain, 0, &0xd503_201fu32.to_le_bytes());
+    let h_plain = Arm64Header::parse(&plain).unwrap();
+    assert_eq!(h_plain.efi_image(&plain), Ok(None));
+
+    // A PE header for another machine, a bad signature and a section table cut short are errors.
+    let mut x86 = b.clone();
+    put(&mut x86, 0x44, &0x8664u16.to_le_bytes());
+    assert_eq!(h.efi_image(&x86).err(), Some(Error::Malformed));
+    let mut bad = b.clone();
+    put(&mut bad, 0x40, b"PX");
+    assert_eq!(h.efi_image(&bad).err(), Some(Error::BadMagic));
+    assert_eq!(h.efi_image(&b[..0xb0]).err(), Some(Error::OutOfRange));
+    let mut far = b.clone();
+    put(&mut far, 0x3c, &u32::MAX.to_le_bytes());
+    assert_eq!(h.efi_image(&far).err(), Some(Error::OutOfRange));
+}
 
 #[test]
 #[ignore = "loongarch.header: not built (M7); blocked on a source (docs/sources.md)"]

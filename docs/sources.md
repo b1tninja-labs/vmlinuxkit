@@ -380,6 +380,14 @@ Kernel files read with curl at tags of `torvalds/linux` (`raw.githubusercontent.
   `head.S` are big-endian. A swapped magic is a BE32 build. That reading of how the linker writes a macro-swapped symbol
   into big-endian data is inferred from the two files, and no BE8 or BE32 zImage was read.
 
+## arm64 EFI header (2026-12-13)
+
+Kernel files at tag **v6.12** (curl, read to understand, nothing copied): `arch/arm64/kernel/head.S` (the first word is
+the `efi_signature_nop`, whose low half is `MZ` with `CONFIG_EFI` and a `nop` otherwise; `ARM64_IMAGE_MAGIC` then
+`.long .Lpe_header_offset`, which is 0 without EFI) and `arch/arm64/kernel/efi-header.S` (`PE_MAGIC`,
+`IMAGE_FILE_MACHINE_ARM64`, a `PE32+` optional header, sections `.text` and `.data`). 0xaa64 and the PE layouts are the
+values already used by the x86 and UKI readers.
+
 ## Not read yet
 
 - LoongArch header at a pinned tag; ARM `head.S` zImage magic; arm 32-bit `head.S` (rate limited); legacy uImage multi-file
