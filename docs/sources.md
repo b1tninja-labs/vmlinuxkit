@@ -215,18 +215,18 @@ copied.
 - **arm64 header** (`Documentation/arch/arm64/booting.rst`, v6.12, "Image header"): the 64-byte struct (`code0`, `code1`,
   `text_offset` 8, `image_size` 0x10, `flags` 0x18, `res2` to `res4`, `magic` 0x38 = 0x644d5241, `res5` 0x3C "used for PE COFF
   offset"), the little-endian rule from v3.17, the flags bits (0 endianness, 1 to 2 page size 0/4K/16K/64K, 3 placement, 4 to 63
-  reserved) and the image_size 0 / 0x80000 rule. Matches `facts-boot` ง2 exactly.
+  reserved) and the image_size 0 / 0x80000 rule. Matches `facts-boot` ยง2 exactly.
 - **RISC-V header** (`Documentation/arch/riscv/boot-image-header.rst`, v6.12): `code0`, `code1`, `text_offset` 8, `image_size`
   0x10, `flags` 0x18 (bit 0 only), `version` 0x20 (minor bits 0 to 15, major 16 to 31, current 0.2), `res1` 0x24, `res2` 0x28,
   `magic` 0x30 = 0x5643534952 ("RISCV", deprecated as of 0.2), `magic2` 0x38 = 0x05435352 ("RSC\x05"), `res3` 0x3C (PE offset;
-  `code0` is "MZ" with the EFI stub). Matches `facts-boot` ง4. Old images carry only `magic`: the reader accepts either.
+  `code0` is "MZ" with the EFI stub). Matches `facts-boot` ยง4. Old images carry only `magic`: the reader accepts either.
 - **FDT** (Devicetree Specification v0.4, `source/chapter5-flattened-format.rst` in `devicetree-org/devicetree-specification`
   at tag `v0.4`): header of ten big-endian words (`magic` 0xd00dfeed, `totalsize`, `off_dt_struct`, `off_dt_strings`,
   `off_mem_rsvmap`, `version`, `last_comp_version`, `boot_cpuid_phys`, `size_dt_strings`, `size_dt_struct`: offsets 0 to 36, 40
   bytes), version 17 with `last_comp_version` 16, the order header / reservation block / structure block / strings block, the
   8-byte alignment of the reservation block and 4-byte alignment of the structure block, `fdt_reserve_entry` as two u64 ended by
   0/0, and the tokens `FDT_BEGIN_NODE` 1, `FDT_END_NODE` 2, `FDT_PROP` 3 (`len`, `nameoff`, value padded to 4), `FDT_NOP` 4,
-  `FDT_END` 9, with names NUL-terminated and padded to 4 and properties before children. Matches `facts-boot` ง8a. The spec says
+  `FDT_END` 9, with names NUL-terminated and padded to 4 and properties before children. Matches `facts-boot` ยง8a. The spec says
   nothing of versions before 17, so a header with `version` under 17 is refused rather than guessed (the header was shorter).
 - **FIT** (U-Boot `doc/usage/fit/source_file_format.rst` at tag `v2024.01`, the last tag that carries the text: from v2025.01 the
   file is a pointer to FitSpec): root `/images` and `/configurations` mandatory; `default` on `/configurations`; per
@@ -283,7 +283,7 @@ copied.
   One gzip kernel does not close the row (R2, R3).
 ## Re-verification for the M8 slice (2026-12-05)
 
-Re-read as raw text with `curl` and a tag-stripping script (not the summarising fetcher), then compared with `facts-boot` ง9.
+Re-read as raw text with `curl` and a tag-stripping script (not the summarising fetcher), then compared with `facts-boot` ยง9.
 The systemd files are at tag `v258` of `systemd/systemd` on `raw.githubusercontent.com`; read to understand, nothing copied.
 
 - **UAPI.5 Unified Kernel Images** (`https://uapi-group.org/specifications/specs/unified_kernel_image/`, "Version 1.0 Initial
