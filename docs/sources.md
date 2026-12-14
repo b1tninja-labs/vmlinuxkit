@@ -354,6 +354,16 @@ read in full, not through a summarising fetcher; read to understand, nothing cop
   kernel, consistent with `facts-kallsyms` section 6), which is why the link base is the lowest *executable* load, here
   `0xffffffff81000000` over `0x1000000`.
 
+## Section headers and symbol table (2026-12-13)
+
+Read through `primarysource` (`elf_read`, System V gABI 14th draft, status draft): `4.eheader` (`e_shoff`, `e_shentsize`,
+`e_shnum`, `e_shstrndx` and their escapes through section header 0), `4.sheader` (the `Elf32_Shdr` / `Elf64_Shdr` layouts,
+`SHT_SYMTAB` 2, `SHT_STRTAB` 3, `SHT_NOBITS` 8, `SHT_SYMTAB_SHNDX` 18, the reserved indexes), `4.strtab` and `4.symtab`
+(`Elf32_Sym` / `Elf64_Sym`, binding, type, visibility). Caps (`MAX_SECTIONS`, `MAX_NAME`) are the crate's own. Checked
+outside the repository against an independent script on the real `vmlinux` files of Alpine (x86-64, 49 sections) and
+Tiny Core (i386, 29 sections), neither of which has a `.symtab`, and on ELF objects compiled by rustc for
+`x86_64-unknown-linux-gnu` and `thumbv7em-none-eabi` for the symbol table.
+
 ## Not read yet
 
 - LoongArch header at a pinned tag; ARM `head.S` zImage magic; arm 32-bit `head.S` (rate limited); legacy uImage multi-file

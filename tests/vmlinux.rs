@@ -8,7 +8,10 @@
 //! never deleted. The ELF images are written by an emitter typed from the gABI figures (4-3 and 5-1 for the
 //! headers, 5-7 for notes), not from the reader.
 
-use vmlinuxkit::{Error, KnownNote, LinkBase, Note, PT_LOAD, PT_NOTE, Vmlinux};
+use vmlinuxkit::{
+    Error, KnownNote, LinkBase, MAX_NAME, MAX_SECTIONS, Note, PT_LOAD, PT_NOTE, SHN_ABS,
+    SHN_XINDEX, SHT_NOBITS, SHT_STRTAB, SHT_SYMTAB, SHT_SYMTAB_SHNDX, Section, Sections, Vmlinux,
+};
 
 struct Phdr {
     kind: u32,
@@ -544,6 +547,419 @@ fn vmlinux_real() {
 #[ignore = "vmlinux.base: not built (M4)"]
 fn vmlinux_base() {}
 
+// ---- vmlinux.sections ----
+
+/// A section for the emitter: the header words and the bytes it owns.
+#[derive(Clone)]
+struct Sec {
+    name: &'static str,
+    kind: u32,
+    flags: u64,
+    addr: u64,
+    link: u32,
+    info: u32,
+    entsize: u64,
+    body: Vec<u8>,
+    /// `sh_size` when it differs from the body (NOBITS).
+    size: Option<u64>,
+}
+
+fn sec(name: &'static str, kind: u32, body: Vec<u8>) -> Sec {
+    Sec {
+        name,
+        kind,
+        flags: 0,
+        addr: 0,
+        link: 0,
+        info: 0,
+        entsize: 0,
+        body,
+        size: None,
+    }
+}
+
+/// An ELF file with the given sections after index 0 and a `.shstrtab` appended last, typed from gABI figures 4-3
+/// and 4-8. `extended` uses the section-0 escape for `e_shnum` and `e_shstrndx`.
+fn elf_with_sections(bits: u8, be: bool, secs: &[Sec], extended: bool) -> Vec<u8> {
+    let mut names = vec![0u8];
+    let mut name_at = Vec::new();
+    for s in secs.iter().map(|s| s.name).chain([".shstrtab"]) {
+        name_at.push(u32::try_from(names.len()).unwrap());
+        names.extend_from_slice(s.as_bytes());
+        names.push(0);
+    }
+    let mut all: Vec<Sec> = secs.to_vec();
+    all.push(sec(".shstrtab", SHT_STRTAB, names));
+    let (ehsize, shsize) = if bits == 64 { (64, 64) } else { (52, 40) };
+    let mut b = vec![0u8; ehsize];
+    let mut offsets = Vec::new();
+    for s in &all {
+        while b.len() % 8 != 0 {
+            b.push(0);
+        }
+        offsets.push(b.len() as u64);
+        b.extend_from_slice(&s.body);
+    }
+    while b.len() % 8 != 0 {
+        b.push(0);
+    }
+    let shoff = b.len();
+    let count = all.len() + 1;
+    b.resize(shoff + count * shsize, 0);
+    b[..4].copy_from_slice(b"\x7fELF");
+    b[4] = if bits == 64 { 2 } else { 1 };
+    b[5] = if be { 2 } else { 1 };
+    b[6] = 1;
+    w16(&mut b, 16, 2, be);
+    w16(&mut b, 18, 62, be);
+    let (snum, sstr) = if extended {
+        (0, SHN_XINDEX)
+    } else {
+        (
+            u16::try_from(count).unwrap(),
+            u16::try_from(count - 1).unwrap(),
+        )
+    };
+    let entry_width = u16::try_from(shsize).unwrap();
+    if bits == 64 {
+        w64(&mut b, 40, shoff as u64, be);
+        w16(&mut b, 58, entry_width, be);
+        w16(&mut b, 60, snum, be);
+        w16(&mut b, 62, sstr, be);
+    } else {
+        w32(&mut b, 32, u32::try_from(shoff).unwrap(), be);
+        w16(&mut b, 46, entry_width, be);
+        w16(&mut b, 48, snum, be);
+        w16(&mut b, 50, sstr, be);
+    }
+    let header = |b: &mut [u8], i: usize, name: u32, s: &Sec, off: u64| {
+        let at = shoff + i * shsize;
+        let size = s.size.unwrap_or(s.body.len() as u64);
+        w32(b, at, name, be);
+        w32(b, at + 4, s.kind, be);
+        if bits == 64 {
+            w64(b, at + 8, s.flags, be);
+            w64(b, at + 16, s.addr, be);
+            w64(b, at + 24, off, be);
+            w64(b, at + 32, size, be);
+            w32(b, at + 40, s.link, be);
+            w32(b, at + 44, s.info, be);
+            w64(b, at + 56, s.entsize, be);
+        } else {
+            let n = |v: u64| u32::try_from(v).unwrap();
+            w32(b, at + 8, n(s.flags), be);
+            w32(b, at + 12, n(s.addr), be);
+            w32(b, at + 16, n(off), be);
+            w32(b, at + 20, n(size), be);
+            w32(b, at + 24, s.link, be);
+            w32(b, at + 28, s.info, be);
+            w32(b, at + 36, n(s.entsize), be);
+        }
+    };
+    for (i, s) in all.iter().enumerate() {
+        header(&mut b, i + 1, name_at[i], s, offsets[i]);
+    }
+    if extended {
+        let zero = Sec {
+            size: Some(count as u64),
+            link: u32::try_from(count - 1).unwrap(),
+            ..sec("", 0, Vec::new())
+        };
+        header(&mut b, 0, 0, &zero, 0);
+    }
+    b
+}
+
+/// One symbol in the gABI's field order (figure 4-18).
+fn sym(bits: u8, be: bool, name: u32, info: u8, shndx: u16, value: u64, size: u64) -> Vec<u8> {
+    let mut b = vec![0u8; if bits == 64 { 24 } else { 16 }];
+    w32(&mut b, 0, name, be);
+    if bits == 64 {
+        b[4] = info;
+        b[5] = 2;
+        w16(&mut b, 6, shndx, be);
+        w64(&mut b, 8, value, be);
+        w64(&mut b, 16, size, be);
+    } else {
+        w32(&mut b, 4, u32::try_from(value).unwrap(), be);
+        w32(&mut b, 8, u32::try_from(size).unwrap(), be);
+        b[12] = info;
+        b[13] = 2;
+        w16(&mut b, 14, shndx, be);
+    }
+    b
+}
+
+/// The sections of a small image: `.text`, `.bss`, `.symtab` (linked to section 4) and `.strtab`, plus the
+/// extended indexes of the symbol table.
+fn small(bits: u8, be: bool) -> Vec<Sec> {
+    let strtab = b"\0_text\0jiffies\0far\0".to_vec();
+    let mut syms = sym(bits, be, 0, 0, 0, 0, 0);
+    syms.extend(sym(bits, be, 1, 0x02, 1, 0x8100_0000, 0x10));
+    syms.extend(sym(bits, be, 7, 0x11, SHN_ABS, 0x1234, 8));
+    syms.extend(sym(bits, be, 15, 0x20, SHN_XINDEX, 5, 0));
+    let mut shndx = vec![0u8; 16];
+    w32(&mut shndx, 12, 70_000, be);
+    let entsize = if bits == 64 { 24 } else { 16 };
+    vec![
+        Sec {
+            flags: 6,
+            addr: 0x8100_0000,
+            ..sec(".text", 1, vec![0x90; 32])
+        },
+        Sec {
+            flags: 3,
+            size: Some(0x0040_0000),
+            ..sec(".bss", SHT_NOBITS, Vec::new())
+        },
+        Sec {
+            link: 4,
+            info: 2,
+            entsize,
+            ..sec(".symtab", SHT_SYMTAB, syms)
+        },
+        sec(".strtab", SHT_STRTAB, strtab),
+        Sec {
+            link: 3,
+            entsize: 4,
+            ..sec(".symtab_shndx", SHT_SYMTAB_SHNDX, shndx)
+        },
+    ]
+}
+
 #[test]
-#[ignore = "vmlinux.sections: not built (M4)"]
-fn vmlinux_sections() {}
+fn vmlinux_sections() {
+    for (bits, be) in [(64, false), (64, true), (32, false), (32, true)] {
+        for extended in [false, true] {
+            let tag = format!("{bits}-bit be={be} extended={extended}");
+            let img = elf_with_sections(bits, be, &small(bits, be), extended);
+            let t = Sections::parse(&img).unwrap();
+            assert_eq!(t.count(), 7, "{tag}");
+            assert_eq!(t.header().bits, bits);
+            let names: Vec<&[u8]> = t.iter().map(|s| t.name(&s).unwrap()).collect();
+            let want: [&[u8]; 7] = [
+                b"",
+                b".text",
+                b".bss",
+                b".symtab",
+                b".strtab",
+                b".symtab_shndx",
+                b".shstrtab",
+            ];
+            assert_eq!(names, want, "{tag}");
+            let (i, text) = t.find(b".text").unwrap();
+            assert_eq!(
+                (i, text.kind, text.flags, text.addr, text.size),
+                (1, 1, 6, 0x8100_0000, 32),
+                "{tag}"
+            );
+            assert_eq!(text.data(&img).unwrap(), &[0x90; 32]);
+            let bss = t.find(b".bss").unwrap().1;
+            assert_eq!((bss.size, bss.data(&img).unwrap().len()), (0x0040_0000, 0));
+            assert_eq!(t.find(b".tex"), None, "a prefix is not a name");
+            assert_eq!(t.find(b".text2"), None);
+            assert_eq!(t.get(7), None);
+
+            let syms = t.symbols().unwrap().unwrap();
+            assert_eq!((syms.len(), syms.first_global()), (4, 2), "{tag}");
+            let got: Vec<_> = syms
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    (
+                        syms.name(&s).unwrap(),
+                        s.value,
+                        s.size,
+                        s.binding(),
+                        s.kind(),
+                        s.visibility(),
+                        syms.section_index(i).unwrap(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                got,
+                [
+                    (&b""[..], 0, 0, 0, 0, 2, 0),
+                    (b"_text", 0x8100_0000, 0x10, 0, 2, 2, 1),
+                    (b"jiffies", 0x1234, 8, 1, 1, 2, u32::from(SHN_ABS)),
+                    (b"far", 5, 0, 2, 0, 2, 70_000),
+                ],
+                "{tag}"
+            );
+            assert_eq!(syms.get(4), None);
+            assert_eq!(syms.section_index(4), None);
+        }
+    }
+
+    // A stripped image has sections and no symbol table.
+    let img = elf_with_sections(64, false, &[sec(".text", 1, vec![1])], false);
+    assert_eq!(Sections::parse(&img).unwrap().symbols(), Ok(None));
+}
+
+#[test]
+fn vmlinux_sections_hostile() {
+    let good = elf_with_sections(64, false, &small(64, false), false);
+    let shoff = usize::try_from(u64::from_le_bytes(good[40..48].try_into().unwrap())).unwrap();
+    let edit = |f: &dyn Fn(&mut Vec<u8>)| {
+        let mut b = good.clone();
+        f(&mut b);
+        b
+    };
+    let parse_err = |b: &[u8]| Sections::parse(b).err();
+    let at = |i: usize, field: usize| shoff + i * 64 + field;
+
+    assert_eq!(
+        parse_err(&edit(&|b| w64(b, 40, 0, false))),
+        Some(Error::Missing)
+    );
+    assert_eq!(
+        parse_err(&edit(&|b| w64(b, 40, u64::MAX, false))),
+        Some(Error::OutOfRange)
+    );
+    assert_eq!(
+        parse_err(&edit(&|b| w16(b, 58, 63, false))),
+        Some(Error::Malformed)
+    );
+    assert_eq!(
+        parse_err(&edit(&|b| w16(b, 60, 8, false))),
+        Some(Error::OutOfRange),
+        "one more header than the file holds"
+    );
+    // Extended numbering: a zero count with nothing in section 0, and a count past the cap.
+    assert_eq!(
+        parse_err(&edit(&|b| w16(b, 60, 0, false))),
+        Some(Error::Missing)
+    );
+    assert_eq!(
+        parse_err(&edit(&|b| {
+            w16(b, 60, 0, false);
+            w64(b, at(0, 32), MAX_SECTIONS + 1, false);
+        })),
+        Some(Error::Limit)
+    );
+    assert_eq!(
+        parse_err(&edit(&|b| {
+            w16(b, 60, 0, false);
+            w64(b, at(0, 32), MAX_SECTIONS, false);
+        })),
+        Some(Error::OutOfRange)
+    );
+
+    // Names: no table, a table that is not a string table, an offset outside and a missing terminator.
+    let first_name = |b: &[u8]| {
+        let t = Sections::parse(b).unwrap();
+        let s: Section = t.get(1).unwrap();
+        t.name(&s).map(<[u8]>::to_vec)
+    };
+    assert_eq!(
+        first_name(&edit(&|b| w16(b, 62, 0, false))),
+        Err(Error::Missing)
+    );
+    assert_eq!(
+        first_name(&edit(&|b| w16(b, 62, 1, false))),
+        Err(Error::Malformed)
+    );
+    assert_eq!(
+        first_name(&edit(&|b| w16(b, 62, 200, false))),
+        Err(Error::OutOfRange)
+    );
+    assert_eq!(
+        first_name(&edit(&|b| w32(b, at(1, 0), 0x7fff_ffff, false))),
+        Err(Error::OutOfRange)
+    );
+    let long_names = {
+        let mut secs = small(64, false);
+        secs.push(sec(".long", SHT_STRTAB, vec![b'a'; MAX_NAME + 2]));
+        elf_with_sections(64, false, &secs, false)
+    };
+    let t = Sections::parse(&long_names).unwrap();
+    let long = t.find(b".long").unwrap().1;
+    let shoff2 =
+        usize::try_from(u64::from_le_bytes(long_names[40..48].try_into().unwrap())).unwrap();
+    let mut b = long_names.clone();
+    // Make `.long` the section name table: the first name is then 65536+ bytes without a NUL.
+    w16(&mut b, 62, 6, false);
+    w32(&mut b, shoff2 + 64, 1, false);
+    let t2 = Sections::parse(&b).unwrap();
+    assert_eq!(t2.name(&t2.get(1).unwrap()), Err(Error::Limit));
+    w64(&mut b, shoff2 + 6 * 64 + 32, 10, false);
+    let t3 = Sections::parse(&b).unwrap();
+    assert_eq!(t3.name(&t3.get(1).unwrap()), Err(Error::Malformed));
+    assert_eq!(long.size, MAX_NAME as u64 + 2);
+
+    // The symbol table.
+    let symbols = |b: &[u8]| Sections::parse(b).unwrap().symbols().err();
+    assert_eq!(
+        symbols(&edit(&|b| w64(b, at(3, 56), 23, false))),
+        Some(Error::Malformed)
+    );
+    assert_eq!(
+        symbols(&edit(&|b| w64(b, at(3, 56), 0, false))),
+        Some(Error::Malformed)
+    );
+    assert_eq!(
+        symbols(&edit(&|b| w64(b, at(3, 32), 25, false))),
+        Some(Error::Malformed),
+        "not a whole number of entries"
+    );
+    assert_eq!(
+        symbols(&edit(&|b| w64(b, at(3, 24), u64::MAX - 8, false))),
+        Some(Error::OutOfRange)
+    );
+    assert_eq!(
+        symbols(&edit(&|b| w32(b, at(3, 40), 1, false))),
+        Some(Error::Malformed),
+        "linked to a section that is not a string table"
+    );
+    assert_eq!(
+        symbols(&edit(&|b| w32(b, at(3, 40), 99, false))),
+        Some(Error::OutOfRange)
+    );
+    assert_eq!(
+        symbols(&edit(&|b| w64(b, at(5, 32), u64::MAX, false))),
+        Some(Error::OutOfRange)
+    );
+    let b = edit(&|b| w64(b, at(4, 32), 3, false));
+    let syms = Sections::parse(&b).unwrap().symbols().unwrap().unwrap();
+    assert_eq!(syms.name(&syms.get(2).unwrap()), Err(Error::OutOfRange));
+    // An extended index section that is too short gives no index, not a wrong one.
+    let b = edit(&|b| w64(b, at(5, 32), 12, false));
+    let syms = Sections::parse(&b).unwrap().symbols().unwrap().unwrap();
+    assert_eq!(syms.section_index(3), None);
+
+    // Every truncation is an error or a table that stays inside what is there.
+    for n in 0..good.len() {
+        if let Ok(t) = Sections::parse(&good[..n]) {
+            for s in t.iter() {
+                let _ = (t.name(&s), s.data(&good[..n]));
+            }
+            if let Ok(Some(y)) = t.symbols() {
+                for s in y.iter() {
+                    let _ = y.name(&s);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "vmlinux.sections real input: set VMLINUXKIT_REAL_VMLINUX to an inflated vmlinux"]
+fn vmlinux_sections_real() {
+    let path = std::env::var("VMLINUXKIT_REAL_VMLINUX").expect("set VMLINUXKIT_REAL_VMLINUX");
+    let img = std::fs::read(path).unwrap();
+    let t = Sections::parse(&img).unwrap();
+    for s in t.iter() {
+        let name = String::from_utf8_lossy(t.name(&s).unwrap()).into_owned();
+        s.data(&img).unwrap();
+        println!("{name} {} {:#x} {} {}", s.kind, s.addr, s.offset, s.size);
+    }
+    let text = t.find(b".text").expect(".text").1;
+    let base = Vmlinux::parse(&img).unwrap().link_base().unwrap();
+    assert_eq!(text.addr, base.vaddr);
+    assert!(t.find(b"__ksymtab").is_some());
+    match t.symbols().unwrap() {
+        Some(y) => println!("symbols: {}", y.len()),
+        None => println!("symbols: none (stripped)"),
+    }
+}
