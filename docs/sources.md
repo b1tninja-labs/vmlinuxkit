@@ -388,6 +388,14 @@ the `efi_signature_nop`, whose low half is `MZ` with `CONFIG_EFI` and a `nop` ot
 `IMAGE_FILE_MACHINE_ARM64`, a `PE32+` optional header, sections `.text` and `.data`). 0xaa64 and the PE layouts are the
 values already used by the x86 and UKI readers.
 
+## FIT hash (2026-12-13)
+
+`boot/image-fit.c`, `common/hash.c` and `lib/crc32.c` of U-Boot at tag **v2025.10** (curl, read to understand, nothing
+copied): `fit_image_check_hash` compares the digest's length and bytes with the `value` property; the `crc32` algorithm is
+`crc32_wd_buf`, which starts at 0 (the complementing CRC-32 of RFC 1952) and stores the result with `htonl`, so the
+property is four big-endian bytes. SHA-1 and SHA-256 (FIPS 180-4) are not implemented here; the caller supplies them. The
+`uboot-ignore` property of a hash node is not interpreted.
+
 ## Not read yet
 
 - LoongArch header at a pinned tag; ARM `head.S` zImage magic; arm 32-bit `head.S` (rate limited); legacy uImage multi-file

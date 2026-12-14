@@ -14,8 +14,9 @@ mod dtb;
 use common::{arm64, put};
 use dtb::{Item, Opts, build, node, prop, pstr, pstrs, pu32, pu64, set_word};
 use vmlinuxkit::{
-    Arm64Header, ArmEra, ArmZImage, Configuration, Endian, Error, Event, Fdt, FdtHeader, Fit,
-    ImageData, PageSize, Reservation, RiscvHeader,
+    Arm64Header, ArmEra, ArmZImage, Configuration, DigestAlgorithm, DigestProvider, Endian, Error,
+    Event, Fdt, FdtHeader, Fit, HashCheck, ImageData, NoDigests, PageSize, Reservation,
+    RiscvHeader,
 };
 
 #[test]
@@ -1058,5 +1059,110 @@ fn pe32(machine: u16, entry: u32, sections: &[(&[u8], u32, u32)]) -> Vec<u8> {
 fn uimage_multi() {}
 
 #[test]
-#[ignore = "fit.hash: not built (M7)"]
-fn fit_hash() {}
+fn fit_hash() {
+    // The data and its digests, computed with Python's `hashlib` and `zlib`.
+    const DATA: &[u8] = b"vmlinuxkit fit kernel data\x00\x01\x02";
+    const CRC: [u8; 4] = [0xc2, 0xd9, 0x33, 0x07];
+    const SHA1: [u8; 20] = [
+        0xe0, 0x5f, 0x92, 0xe6, 0xcd, 0x55, 0x11, 0x51, 0x59, 0x52, 0xcb, 0x4b, 0xb6, 0x64, 0x03,
+        0x80, 0x2a, 0xf5, 0x8a, 0xa7,
+    ];
+    const SHA256: [u8; 32] = [
+        0xce, 0x11, 0x93, 0x9e, 0x28, 0xd5, 0x43, 0xe5, 0xf4, 0x47, 0x2a, 0xb7, 0x5a, 0x06, 0xf8,
+        0x99, 0xe8, 0xdc, 0x8a, 0xa9, 0xda, 0x4d, 0x4a, 0x50, 0x27, 0x96, 0x02, 0x3e, 0xa3, 0x07,
+        0x34, 0x47,
+    ];
+
+    /// Returns the recorded digest, and only for exactly the recorded bytes.
+    struct Recorded {
+        sha256: bool,
+        calls: Vec<(DigestAlgorithm, usize)>,
+    }
+    impl DigestProvider for Recorded {
+        fn digest(&mut self, a: DigestAlgorithm, data: &[u8], out: &mut [u8]) -> bool {
+            self.calls.push((a, out.len()));
+            assert_eq!(data, DATA);
+            match a {
+                DigestAlgorithm::Sha1 => out.copy_from_slice(&SHA1),
+                DigestAlgorithm::Sha256 if self.sha256 => out.copy_from_slice(&SHA256),
+                _ => return false,
+            }
+            true
+        }
+    }
+
+    let hash =
+        |n: &str, algo: &str, value: &[u8]| node(n, vec![pstr("algo", algo), prop("value", value)]);
+    let mut wrong_crc = CRC;
+    wrong_crc[3] ^= 1;
+    let mut wrong_sha1 = SHA1;
+    wrong_sha1[19] ^= 1;
+    let k = kernel_node(
+        "kernel",
+        "k",
+        vec![
+            prop("data", DATA),
+            hash("hash-1", "crc32", &CRC),
+            hash("hash-2", "crc32", &wrong_crc),
+            hash("hash-3", "crc32", &CRC[..3]),
+            hash("hash-4", "sha1", &SHA1),
+            hash("hash-5", "sha1", &wrong_sha1),
+            hash("hash-6", "sha256", &SHA256),
+            hash("hash-7", "sha256", &SHA256[..31]),
+            hash("hash-8", "md5", &[0; 16]),
+            hash("hash-9", "CRC32", &CRC),
+            node("hash-10", vec![prop("value", &CRC)]),
+            node("hash-11", vec![pstr("algo", "crc32")]),
+        ],
+    );
+    let b = build(&fit_tree(vec![k], vec![], None), &Opts::default());
+    let fit = Fit::parse(&b).unwrap();
+    let image = fit.image("kernel").unwrap().unwrap();
+    let hashes: Vec<_> = image.hashes().map(Result::unwrap).collect();
+    let mut with = Recorded {
+        sha256: true,
+        calls: Vec::new(),
+    };
+    let got: Vec<_> = hashes
+        .iter()
+        .map(|h| image.check_hash(h, &mut with))
+        .collect();
+    let (ok, bad, other) = (
+        Ok(HashCheck::Match),
+        Ok(HashCheck::Mismatch),
+        Ok(HashCheck::Unsupported),
+    );
+    let missing = Err(Error::Missing);
+    assert_eq!(
+        got,
+        [
+            ok, bad, bad, ok, bad, ok, bad, other, other, missing, missing
+        ]
+    );
+    assert_eq!(with.calls[0], (DigestAlgorithm::Sha1, 20));
+    assert_eq!(with.calls[2], (DigestAlgorithm::Sha256, 32));
+
+    // Without SHA-256, or without any digest, only what is implemented is answered; CRC-32 always is.
+    let mut without = Recorded {
+        sha256: false,
+        calls: Vec::new(),
+    };
+    assert_eq!(image.check_hash(&hashes[5], &mut without), other);
+    assert_eq!(image.check_hash(&hashes[0], &mut NoDigests), ok);
+    assert_eq!(image.check_hash(&hashes[3], &mut NoDigests), other);
+
+    // Data that is not in the file is an error, not a mismatch.
+    let gone = node(
+        "gone",
+        vec![
+            pstr("type", "kernel"),
+            pu32("data-offset", 0x1000),
+            pu32("data-size", 4),
+            hash("hash-1", "crc32", &CRC),
+        ],
+    );
+    let b = build(&fit_tree(vec![gone], vec![], None), &Opts::default());
+    let image = Fit::parse(&b).unwrap().image("gone").unwrap().unwrap();
+    let h = image.hashes().next().unwrap().unwrap();
+    assert_eq!(image.check_hash(&h, &mut NoDigests), Err(Error::OutOfRange));
+}

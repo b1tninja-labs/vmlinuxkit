@@ -40,7 +40,10 @@ pub use fdt::{
     Children, Event, Fdt, FdtHeader, MAX_DEPTH, Node, Properties, Property, Reservation,
     Reservations, Walk,
 };
-pub use fit::{Configuration, Configurations, Fit, FitImage, Hash, Hashes, ImageData, Images};
+pub use fit::{
+    Configuration, Configurations, DigestAlgorithm, DigestProvider, Fit, FitImage, Hash, HashCheck,
+    Hashes, ImageData, Images, NoDigests,
+};
 pub use gzip::{GzipHeader, GzipMember, GzipTrailer};
 pub use ident::{Arch, Kind, Report, identify};
 pub use kernel_info::KernelInfo;
