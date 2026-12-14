@@ -364,6 +364,22 @@ outside the repository against an independent script on the real `vmlinux` files
 Tiny Core (i386, 29 sections), neither of which has a `.symtab`, and on ELF objects compiled by rustc for
 `x86_64-unknown-linux-gnu` and `thumbv7em-none-eabi` for the symbol table.
 
+## ARM zImage re-verified (2026-12-13)
+
+Kernel files read with curl at tags of `torvalds/linux` (`raw.githubusercontent.com`), read to understand, nothing copied.
+
+- `arch/arm/boot/compressed/efi-header.S` at **v6.12** (the earlier fetch got HTTP 429): with `CONFIG_EFI_STUB` the first
+  word is `MZ_MAGIC | (0xe225 << 16)`, `.org start + 0x3c` holds `pe_header - start`, and the PE header follows: machine
+  `IMAGE_FILE_MACHINE_THUMB` (0x1c2 in `include/linux/pe.h` v6.12), a `PE32` optional header, sections `.text` and `.data`.
+- `arch/arm/boot/compressed/head.S` at **v3.16**, **v3.17**, **v4.14** and **v4.15**: v3.16 has the magic, start and end
+  words only; v3.17 adds `0x04030201`; v4.15 adds `0x45454545` and `_magic_table`. That is the source of the era split;
+  no magic text of file(1) was read.
+- `vmlinux.lds.S` v6.12 and v3.17 (`ZIMAGE_MAGIC` swaps under `CONFIG_CPU_ENDIAN_BE8`) and `compressed/Makefile` v6.12
+  (`--be8`). **This corrects the M7 note above**: a BE8 build does *not* make the magic read swapped; the macro cancels the
+  big-endian data order, so the magic, start, end and table words read little-endian and only the two literal words of
+  `head.S` are big-endian. A swapped magic is a BE32 build. That reading of how the linker writes a macro-swapped symbol
+  into big-endian data is inferred from the two files, and no BE8 or BE32 zImage was read.
+
 ## Not read yet
 
 - LoongArch header at a pinned tag; ARM `head.S` zImage magic; arm 32-bit `head.S` (rate limited); legacy uImage multi-file

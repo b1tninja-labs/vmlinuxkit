@@ -29,7 +29,7 @@ mod x86;
 mod x86_efi;
 mod zstd;
 
-pub use arm::{AppendedDtb, ArmZImage, arm_inflated_size};
+pub use arm::{AppendedDtb, ArmEra, ArmZImage, arm_inflated_size};
 pub use arm64::{Arm64Header, PageSize};
 pub use bytes::Endian;
 pub use crc32::{Crc32, crc32};

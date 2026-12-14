@@ -14,8 +14,8 @@ mod dtb;
 use common::{arm64, put};
 use dtb::{Item, Opts, build, node, prop, pstr, pstrs, pu32, pu64, set_word};
 use vmlinuxkit::{
-    Arm64Header, ArmZImage, Configuration, Endian, Error, Event, Fdt, FdtHeader, Fit, ImageData,
-    PageSize, Reservation, RiscvHeader,
+    Arm64Header, ArmEra, ArmZImage, Configuration, Endian, Error, Event, Fdt, FdtHeader, Fit,
+    ImageData, PageSize, Reservation, RiscvHeader,
 };
 
 #[test]
@@ -831,8 +831,68 @@ fn arm64_pe() {}
 fn loongarch_header() {}
 
 #[test]
-#[ignore = "arm.zimage.header: not built (M7)"]
-fn arm_zimage_header() {}
+fn arm_zimage_header() {
+    // Branch word and the `MZ` EFI variant, typed from `head.S` and `efi-header.S` (v6.12).
+    let mut b = zimage(false, 0x016f_2818, 0, 0x2000, 0x40);
+    put(&mut b, 0x20, &0xea00_0005u32.to_le_bytes());
+    let h = ArmZImage::parse(&b).unwrap();
+    assert_eq!(
+        (h.branch, h.be8, h.endian),
+        (0xea00_0005, false, Endian::Little)
+    );
+    assert_eq!(h.era(), ArmEra::From4_15);
+    assert_eq!(ArmZImage::efi_image(&b), Ok(None));
+
+    // A BE8 build: `ZIMAGE_MAGIC` keeps the magic, start, end and table words reading little-endian and the two
+    // literal words are stored big-endian.
+    let mut be8 = zimage(false, 0x016f_2818, 0x8000, 0x9_8000, 0x1_2340);
+    put(&mut be8, 0x30, &0x0403_0201u32.to_be_bytes());
+    let h = ArmZImage::parse(&be8).unwrap();
+    assert_eq!((h.be8, h.endian), (true, Endian::Big));
+    assert_eq!(
+        (h.start, h.end, h.table_offset),
+        (0x8000, 0x9_8000, 0x1_2340)
+    );
+    assert!(h.endian_flag_ok && h.marker_ok);
+    assert_eq!(h.era(), ArmEra::From4_15);
+
+    // The eras: v3.16 has no flag word, v3.17 to v4.14 no marker.
+    let mut v317 = zimage(false, 0x016f_2818, 0, 0x2000, 0);
+    put(&mut v317, 0x34, &0xe10f_9000u32.to_le_bytes());
+    assert_eq!(ArmZImage::parse(&v317).unwrap().era(), ArmEra::From3_17);
+    let mut old = v317.clone();
+    put(&mut old, 0x30, &0xe321_f0d3u32.to_le_bytes());
+    let h = ArmZImage::parse(&old).unwrap();
+    assert_eq!((h.era(), h.endian), (ArmEra::Before3_17, Endian::Little));
+    // A marker without the flag does not make an old image a new one.
+    put(&mut old, 0x34, &0x4545_4545u32.to_le_bytes());
+    assert_eq!(ArmZImage::parse(&old).unwrap().era(), ArmEra::Before3_17);
+    assert!(ArmZImage::is_present(&old));
+    assert!(ArmZImage::is_present(&zimage(true, 0x016f_2818, 0, 0, 0)));
+    assert!(!ArmZImage::is_present(&old[..0x27]));
+    assert!(!ArmZImage::is_present(&zimage(false, 0x016f_2819, 0, 0, 0)));
+
+    // With the EFI stub: `MZ` in the first word, `e_lfanew` at 0x3C, a PE32 header for Thumb (0x1c2) with
+    // `.text` and `.data`.
+    let efi = efi_zimage();
+    let h = ArmZImage::parse(&efi).unwrap();
+    assert_eq!(h.era(), ArmEra::From4_15);
+    let pe = ArmZImage::efi_image(&efi).unwrap().unwrap();
+    assert_eq!(
+        (pe.pe_offset, pe.machine, pe.optional_magic, pe.entry_rva),
+        (0x40, 0x1c2, 0x10b, 0x1010)
+    );
+    let names: Vec<Vec<u8>> = pe.sections().map(|s| s.name().to_vec()).collect();
+    assert_eq!(names, [b".text".to_vec(), b".data".to_vec()]);
+    assert_eq!(pe.entry_file_offset(), Some(0x1010));
+    assert_eq!(
+        ArmZImage::efi_image(&efi[..0x80]).err(),
+        Some(Error::OutOfRange)
+    );
+    let mut bad = efi.clone();
+    put(&mut bad, 0x40, b"PX");
+    assert_eq!(ArmZImage::efi_image(&bad).err(), Some(Error::BadMagic));
+}
 
 /// A zImage prefix typed from `head.S` and `vmlinux.lds.S` (v6.12): eight nops, the branch, then six words.
 fn zimage(big: bool, magic: u32, start: u32, end: u32, table: u32) -> Vec<u8> {
@@ -904,6 +964,49 @@ fn arm_zimage_magic() {
 #[test]
 #[ignore = "arm.zimage.table: not built (M7); the meaning of the extension table is not documented in anything read"]
 fn arm_zimage_table() {}
+
+/// A zImage with the EFI stub: `MZ` as the first word of the image, the header words and a PE32 header at 0x40,
+/// typed from `efi-header.S` (v6.12).
+fn efi_zimage() -> Vec<u8> {
+    let mut b = zimage(false, 0x016f_2818, 0, 0x2000, 0x2000);
+    b.resize(0x1200, 0);
+    put(&mut b, 0, &(0x5a4du32 | (0xe225 << 16)).to_le_bytes());
+    put(&mut b, 0x3c, &0x40u32.to_le_bytes());
+    let pe = pe32(
+        0x1c2,
+        0x1010,
+        &[(b".text", 0x1000, 0x100), (b".data", 0x1100, 0x100)],
+    );
+    put(&mut b, 0x40, &pe);
+    b
+}
+
+/// A PE header (signature, COFF header, a PE32 or PE32+ optional header of 0x60 bytes by machine, and the section
+/// table), typed from the PE format's field tables. Sections have the same RVA and file offset.
+fn pe32(machine: u16, entry: u32, sections: &[(&[u8], u32, u32)]) -> Vec<u8> {
+    let magic: u16 = if machine == 0xaa64 { 0x20b } else { 0x10b };
+    let opt = 0x60usize;
+    let mut p = vec![0u8; 24 + opt + sections.len() * 40];
+    put(&mut p, 0, b"PE\0\0");
+    put(&mut p, 4, &machine.to_le_bytes());
+    put(
+        &mut p,
+        6,
+        &u16::try_from(sections.len()).unwrap().to_le_bytes(),
+    );
+    put(&mut p, 20, &u16::try_from(opt).unwrap().to_le_bytes());
+    put(&mut p, 24, &magic.to_le_bytes());
+    put(&mut p, 24 + 16, &entry.to_le_bytes());
+    for (i, (name, at, size)) in sections.iter().enumerate() {
+        let s = 24 + opt + i * 40;
+        put(&mut p, s, name);
+        put(&mut p, s + 8, &size.to_le_bytes());
+        put(&mut p, s + 12, &at.to_le_bytes());
+        put(&mut p, s + 16, &size.to_le_bytes());
+        put(&mut p, s + 20, &at.to_le_bytes());
+    }
+    p
+}
 
 // `uimage.header` and `uimage.codes` are built: their tests moved to `tests/uimage.rs`.
 
