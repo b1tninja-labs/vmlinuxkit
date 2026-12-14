@@ -39,6 +39,27 @@ fn cli_identify_json() {
         "{out}"
     );
     assert_eq!(out.lines().count(), 1);
+
+    // Absent facts are null, not missing keys: a protocol 2.00 setup header has none of these fields, and an
+    // EFI stub whose section table is cut off has no sections.
+    let mut b = vec![0u8; 0x800];
+    b[..2].copy_from_slice(b"MZ");
+    b[0x3c] = 0x40;
+    b[0x40..0x44].copy_from_slice(b"PE\0\0");
+    b[0x44..0x46].copy_from_slice(&0x8664u16.to_le_bytes());
+    b[0x46..0x48].copy_from_slice(&0xffffu16.to_le_bytes()); // NumberOfSections past the limit
+    b[0x1fe..0x200].copy_from_slice(&0xaa55u16.to_le_bytes());
+    b[0x202..0x206].copy_from_slice(b"HdrS");
+    b[0x206..0x208].copy_from_slice(&0x0200u16.to_le_bytes());
+    let f = scratch("old.img", &b);
+    let out = String::from_utf8(run(&[f.to_str().unwrap()]).stdout).unwrap();
+    for want in [
+        "\"relocatable\":null",
+        "\"version\":null,\"pref_address\":null,\"kernel_64\":null,\"efi_handover_64\":null",
+        "\"entry_rva\":null,\"sections\":null}",
+    ] {
+        assert!(out.contains(want), "missing {want} in {out}");
+    }
 }
 
 #[test]
@@ -167,7 +188,7 @@ fn cli_hostile_size_cap() {
     let o = run(&[p.to_str().unwrap()]);
     std::fs::remove_file(&p).unwrap();
     assert_eq!(o.status.code(), Some(2));
-    assert!(o.stdout.is_empty());
+    assert_eq!(o.stdout, [] as [u8; 0]);
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("larger than 256 MiB"), "{err}");
 }
