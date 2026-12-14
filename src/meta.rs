@@ -53,7 +53,8 @@ pub struct Banner<'a> {
     pub linker: Option<&'a [u8]>,
     /// `UTS_VERSION`, from the `#`.
     pub uts_version: Option<&'a [u8]>,
-    /// The number after `#`, when there are digits and they fit.
+    /// The digits that follow `#`, when there are any and they fit. A distribution's build version may carry text
+    /// after them (`#2-Alpine`), which stays in [`Banner::uts_version`].
     pub build_number: Option<u32>,
     /// The `SMP` flag.
     pub smp: bool,
@@ -145,9 +146,12 @@ impl<'a> Banner<'a> {
         self.parse_uts(uts);
     }
 
-    /// `#`, digits, then the `SMP` and preempt flags in the order `init/Makefile` writes them, then the rest.
+    /// `#` and the build version as one word, then the `SMP` and preempt flags in the order `init/Makefile` writes
+    /// them, then the rest.
     fn parse_uts(&mut self, uts: &'a [u8]) {
-        let mut rest = uts.strip_prefix(b"#").unwrap_or(uts);
+        let after = uts.strip_prefix(b"#").unwrap_or(uts);
+        let word_end = after.iter().position(|&c| c == b' ').unwrap_or(after.len());
+        let mut rest = after.get(..word_end).unwrap_or(&[]);
         let digits = rest.iter().take_while(|c| c.is_ascii_digit()).count();
         let mut n: Option<u32> = None;
         if digits > 0 {
@@ -159,7 +163,7 @@ impl<'a> Banner<'a> {
             }
         }
         self.build_number = n;
-        rest = rest.get(digits..).unwrap_or(&[]);
+        rest = after.get(word_end..).unwrap_or(&[]);
         let mut flags_done = false;
         while !flags_done {
             let trimmed = trim_start(rest);
@@ -184,12 +188,15 @@ impl<'a> Banner<'a> {
         self.timestamp = trim_end(trim_start(rest));
     }
 
-    /// True when the build number and a timestamp are both present: the banner of the final link. The kernel
+    /// True when a build version and a timestamp are both present: the banner of the final link. The kernel
     /// links a first banner with an empty `UTS_VERSION` placeholder (`# SMP PREEMPT_DYNAMIC `) before the
     /// final one, and an image can hold both; see [`find_banner`].
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        self.unparsed.is_empty() && self.build_number.is_some() && !self.timestamp.is_empty()
+        let versioned = self.uts_version.and_then(|v| v.get(1));
+        self.unparsed.is_empty()
+            && versioned.is_some_and(|&c| c != b' ')
+            && !self.timestamp.is_empty()
     }
 
     /// True when every part of the documented shape matched.
@@ -279,7 +286,7 @@ pub fn find_banners(d: &[u8]) -> Banners<'_> {
     Banners { data: d, pos: 0 }
 }
 
-/// The banner of an image: the first one with a build number and a timestamp, or the first one at all.
+/// The banner of an image: the first one with a build version and a timestamp, or the first one at all.
 ///
 /// A kernel links its banner twice; the first copy (`version.c`) has an empty `UTS_VERSION` and the second
 /// (`version-timestamp.c`) the final one, and in a real `vmlinux` the placeholder came first. `None` when the
