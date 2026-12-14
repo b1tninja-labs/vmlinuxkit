@@ -32,12 +32,14 @@ On main and not released yet:
   (`Kallsyms::evidence`): it is a search, not a parse, and only the v7.0 layout has been checked against a `System.map`.
 - The exported symbol tables (`Ksymtab`), from section names or by a search; a searched result is evidence, not a parsed
   field.
+- The command's `--recover` report of both, with `--symbols` and `--exports` lists; each table says whether it came from
+  a header or a search.
 - `init_uts_ns`, the embedded kernel config, a comparison of the version sources, FIT hash checking, and xz, `.lzma` and
   LZ4 headers.
 - The fixes listed under "Unreleased" in `CHANGELOG.md`, some of which change behaviour.
 
 The roadmap (`ROADMAP.md`) lists what is not built or not yet checked against a real input: rebuilding an ELF with
-symbols, the recovery reports in the command, and bzip2 and lzo headers among them.
+symbols, and bzip2 and lzo headers among them.
 
 ## Use
 
@@ -73,7 +75,7 @@ if let Some(p) = report.payload {
 ```
 
 Every offset and length read from the image is checked against the slice first; a header that is cut short gives the
-kind with `Report::issue` set, never a panic. The command-line front end in `cli/` (`vmlinuxkit [--json|--text] FILE...`) prints the report as JSON or text; its plan
+kind with `Report::issue` set, never a panic. The command-line front end in `cli/` (`vmlinuxkit [--json|--text] [--recover] FILE...`) prints the report as JSON or text; its plan
 and status are in `ROADMAP.md`, "The command-line tool".
 
 ## Develop

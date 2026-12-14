@@ -201,8 +201,8 @@ None were downloaded. Each is a file the owner supplies or approves downloading;
 | [ok] | `cli.args`: [parse] Hand-rolled argument parsing with no dependency: `--json`, `--text`, `--`, `-h`, `-V`, file names; an unknown option is an error with usage (M1) | AGENTS.md invariants | `cli::cli_args` |
 | [ok] | `cli.exit-codes`: [parse] Exit 0 when every file is identified, 1 when some file is not a known kernel image, 2 when a file cannot be read or the arguments are wrong; a failing file does not stop the others (M1) | AGENTS.md invariants | `cli::cli_exit_codes` |
 | [ok] | `cli.hostile`: [parse] Empty, truncated, directory and garbage inputs never panic; files over 256 MiB are refused, which bounds memory; output is one object or a few lines per file (M1) | AGENTS.md invariants | `cli::cli_hostile` |
-| [open] | `cli.recovery-report`: [heuristic] Later: kallsyms and `__ksymtab`/`__kcrctab` recovery reports as JSON and text, read-only. Waits on the M4 and M5 rows (M4) | facts-kallsyms §1, §2 | `cli::cli_recovery_report` |
-| [open] | `cli.heuristic-flag`: [heuristic] Later: every recovered table in the output carries `method` (`header` or `heuristic`) and its evidence (which cross-checks passed), so a search result is never presented as a parsed field (M4) | ROADMAP, How a heuristic is validated | `cli::cli_heuristic_flag` |
+| [ok] | `cli.recovery-report`: [heuristic] `--recover` adds a read-only report of `kallsyms` (symbol count, text address, layout, encoding, table offsets) and `__ksymtab`/`__kcrctab` (tables, counts, entry layout, CRC state), with `init_uts_ns`, the embedded config's range and the version agreement, as JSON and text. A summary by default; `--symbols` and `--exports` list everything, written one record at a time with each name cut at 512 bytes. Three-way validation: the synthetic emitters of the library's tests; a real kernel (all 163722 symbols and 10339 exports listed for the Alpine 7.3.7 `vmlinux` agree with its `System.map`, ignored test `cli_recovery_real`); negative controls for noise, a compressed kernel, Tiny Core built without `CONFIG_KALLSYMS`, truncation and bit flips (M4) | facts-kallsyms §1, §2 | `cli::cli_recovery_report` |
+| [ok] | `cli.heuristic-flag`: [heuristic] Every recovered table in the output carries `method` (`header` for tables named by section headers or `__start_`/`__stop_` symbols, `heuristic` for a search) and its evidence (which cross-checks passed; a name index that does not verify is said and not listed as a check), so a search result is never presented as a parsed field. Three-way validation: as `cli.recovery-report`, the same inputs giving `header` for the Alpine export tables and `heuristic` for `kallsyms` (M4) | ROADMAP, How a heuristic is validated | `cli::cli_heuristic_flag` |
 
 ## What can be built next, and what cannot
 
@@ -232,7 +232,7 @@ uses `std`.
 
 **What exists (rows `cli.*` marked `[ok]`).**
 
-- `vmlinuxkit [--json|--text] [--] FILE...`; `-h`, `-V`. JSON (default) is one object per file per line with the fields
+- `vmlinuxkit [--json|--text] [--recover] [--symbols] [--exports] [--] FILE...`; `-h`, `-V`. JSON (default) is one object per file per line with the fields
   `file`, `kind`, `arch`, `bits`, `endian`, `x86`, `arm64`, `elf`, `efi_stub`, `payload`, `issue`; absent facts are `null`,
   and a header that was cut short keeps what was read and says why in `issue`. `--text` prints short lines.
 - Exit status 0 when every file is identified, 1 when some file is not a known kernel image, 2 on a read or usage error.
@@ -244,11 +244,11 @@ uses `std`.
 1. Load address and entry per kind in the output (x86 `code32_start` and the arm64 effective text offset are in the
    library; ELF entry is printed).
 2. RISC-V, ARM zImage, zboot, FDT and uImage blocks, the x86 loader, EFI handover and `kernel_info`, the PE section names, and for an ELF `vmlinux` its link base, load segments, notes and banner are now in the output (the blocks the first slice did not have appear only when the image has them). FIT and UKI are named by `kind`; their images and sections are not listed yet.
-3. Recovery reports (`cli.recovery-report`, M4, M5): kallsyms symbol count, token table, offsets layout, base address;
-   `__ksymtab`/`__kcrctab` counts and layout; as JSON and a text view, still read-only (no ELF writing in the MVP).
-4. `cli.heuristic-flag` (open; the banner block already carries `"method":"heuristic"`): every recovered table carries `method` (`header` for a documented field, `heuristic` for a search)
-   and its evidence (which cross-checks passed), so a search result is never presented as a parsed field. The
-   heuristic rows (`[heuristic]` in the table) are exactly the ones that will be flagged.
+3. Recovery reports (`cli.recovery-report`, M4, M5): `--recover` prints the `kallsyms` and `__ksymtab`/`__kcrctab`
+   summary and the M6 metadata; `--symbols` and `--exports` list the tables. Still read-only (no ELF writing in the MVP).
+   The kernel inside a compressed image is not searched, because the tool does not decompress (item 5).
+4. `cli.heuristic-flag`: every recovered table carries `method` (`header` for a documented field, `heuristic` for a
+   search) and its evidence (which cross-checks passed), so a search result is never presented as a parsed field.
 5. A decompressor seam on the command line is not planned (D2): the tool reports the payload range and format and leaves
    decompression to the caller's tools.
 

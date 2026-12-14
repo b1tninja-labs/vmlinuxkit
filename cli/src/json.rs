@@ -7,7 +7,7 @@ use vmlinuxkit::{
     Report, X86Setup,
 };
 
-fn string(out: &mut String, s: &str) {
+pub fn string(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {
         match c {
@@ -242,7 +242,7 @@ fn vmlinux_block(o: &mut String, v: &vmlinuxkit::Vmlinux<'_>) {
     let _ = write!(o, "],\"notes_truncated\":{}}}", notes.truncated());
 }
 
-fn banner_block(o: &mut String, b: &vmlinuxkit::Banner<'_>) {
+pub fn banner_block(o: &mut String, b: &vmlinuxkit::Banner<'_>) {
     let _ = write!(
         o,
         ",\"banner\":{{\"method\":\"heuristic\",\"offset\":{},\"release\":",
