@@ -20,6 +20,8 @@ Changes that alter behaviour since 0.1.0:
 
 Added:
 
+- Rebuilding a stripped image as an ELF file with symbols (`rebuild_elf`, `ElfModel`, `nm_symbol`), returned as a
+  `Vec<u8>`. A new default feature, `alloc`, gates it: it is the only part that allocates.
 - `vmlinux` section headers and `SHT_SYMTAB` (`Sections`, `SymbolTable`).
 - ARM `zImage` in `identify`, with the MZ EFI variant, header era and BE8/BE32 byte order; the EFI zboot and LoongArch
   headers; the section table and entry of an arm64 `Image` with an EFI stub.

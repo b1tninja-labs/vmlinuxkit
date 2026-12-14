@@ -1,6 +1,9 @@
 #![doc = include_str!("../README.md")]
 #![no_std]
 
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
 mod agree;
 mod arm;
 mod arm64;
@@ -25,6 +28,8 @@ mod meta;
 mod payload;
 mod pe;
 mod pe_image;
+#[cfg(feature = "alloc")]
+mod rebuild;
 mod riscv;
 mod scan;
 mod sections;
@@ -78,6 +83,11 @@ pub use meta::{Banner, Banners, MAX_BANNER, Preempt, find_banner, find_banners};
 pub use payload::{Compression, Payload, PayloadFormat, sniff_payload, sniff_wrapper};
 pub use pe::PeHeader;
 pub use pe_image::{CompatEntries, CompatEntry, PeImage, PeSection};
+#[cfg(feature = "alloc")]
+pub use rebuild::{
+    ElfModel, LoadSegment, MAX_LOAD_SEGMENTS, MAX_REBUILT, ModelSection, ModelSymbol, RebuildError,
+    RebuildOptions, SectionUse, nm_symbol, rebuild_elf,
+};
 pub use riscv::RiscvHeader;
 pub use scan::{Candidate, MAX_CANDIDATES, PayloadScan};
 pub use sections::{

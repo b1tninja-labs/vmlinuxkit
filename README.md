@@ -31,12 +31,14 @@ On main and not released yet:
   (`Kallsyms::evidence`): it is a search, not a parse, and only the v7.0 layout has been checked against a `System.map`.
 - The exported symbol tables (`Ksymtab`), from section names or by a search; a searched result is evidence, not a parsed
   field.
+- A stripped image written back as an ELF file with a symbol table (`rebuild_elf`, `ElfModel`), returned as a
+  `Vec<u8>`; the crate writes no file. It needs the default `alloc` feature; without it the crate needs no allocator.
 - `init_uts_ns`, the embedded kernel config, a comparison of the version sources, FIT hash checking, and xz, `.lzma` and
   LZ4 headers.
 - The fixes listed under "Unreleased" in `CHANGELOG.md`, some of which change behaviour.
 
-The roadmap (`ROADMAP.md`) lists what is not built or not yet checked against a real input: rebuilding an ELF with
-symbols, the recovery reports in the command, and bzip2 and lzo headers among them.
+The roadmap (`ROADMAP.md`) lists what is not built or not yet checked against a real input: a rebuild command in the
+command-line tool, the recovery reports in the command, and bzip2 and lzo headers among them.
 
 ## Use
 
