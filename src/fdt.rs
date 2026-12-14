@@ -16,6 +16,10 @@ const FDT_END: u32 = 9;
 /// Deepest node nesting the walkers follow. Real trees are under ten deep; the cap bounds a hostile one.
 pub const MAX_DEPTH: usize = 64;
 
+/// Longest property name (without its NUL) the walkers read. Every property looks its name up in the strings block,
+/// so without a bound one long name shared by many properties makes a walk quadratic.
+pub const MAX_PROPERTY_NAME: usize = 255;
+
 fn us(v: u32) -> usize {
     usize::try_from(v).unwrap_or(usize::MAX)
 }
@@ -249,7 +253,13 @@ impl<'a> Fdt<'a> {
                         return Err(Error::Truncated);
                     }
                     let tail = self.strings.get(nameoff..).ok_or(Error::OutOfRange)?;
-                    let n = tail.iter().position(|&b| b == 0).ok_or(Error::OutOfRange)?;
+                    let window = tail.get(..tail.len().min(MAX_PROPERTY_NAME + 1));
+                    let window = window.ok_or(Error::OutOfRange)?;
+                    let n = match window.iter().position(|&b| b == 0) {
+                        Some(n) => n,
+                        None if window.len() > MAX_PROPERTY_NAME => return Err(Error::Limit),
+                        None => return Err(Error::OutOfRange),
+                    };
                     return Ok((
                         Raw::Prop(Property {
                             name: &tail[..n],

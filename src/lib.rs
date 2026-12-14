@@ -48,8 +48,8 @@ pub use decompress::{DecompressError, Decompressor, Output, PayloadError, decomp
 pub use elf::{ElfHeader, ElfType};
 pub use error::Error;
 pub use fdt::{
-    Children, Event, Fdt, FdtHeader, MAX_DEPTH, Node, Properties, Property, Reservation,
-    Reservations, Walk,
+    Children, Event, Fdt, FdtHeader, MAX_DEPTH, MAX_PROPERTY_NAME, Node, Properties, Property,
+    Reservation, Reservations, Walk,
 };
 pub use fit::{
     Configuration, Configurations, DigestAlgorithm, DigestProvider, Fit, FitImage, Hash, HashCheck,

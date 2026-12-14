@@ -15,8 +15,8 @@ use common::{arm64, put};
 use dtb::{Item, Opts, build, node, prop, pstr, pstrs, pu32, pu64, set_word};
 use vmlinuxkit::{
     Arm64Header, ArmEra, ArmZImage, Configuration, DigestAlgorithm, DigestProvider, Endian, Error,
-    Event, Fdt, FdtHeader, Fit, HashCheck, ImageData, NoDigests, PageSize, Reservation,
-    RiscvHeader,
+    Event, Fdt, FdtHeader, Fit, HashCheck, ImageData, MAX_PROPERTY_NAME, NoDigests, PageSize,
+    Reservation, RiscvHeader, identify,
 };
 
 #[test]
@@ -1186,4 +1186,24 @@ fn fit_hash() {
     let image = Fit::parse(&b).unwrap().image("gone").unwrap().unwrap();
     let h = image.hashes().next().unwrap().unwrap();
     assert_eq!(image.check_hash(&h, &mut NoDigests), Err(Error::OutOfRange));
+}
+
+/// A property name is looked up in the strings block once per property, so the lookup is bounded: without the bound
+/// one long name shared by every property makes reading the tree quadratic (a 4 MiB input took minutes).
+#[test]
+fn fdt_property_name_cap() {
+    let tree = |len: usize| {
+        let name = "n".repeat(len);
+        build(&node("", vec![prop(&name, &[])]), &Opts::default())
+    };
+    let longest = tree(MAX_PROPERTY_NAME);
+    let fdt = Fdt::parse(&longest).unwrap();
+    let p = fdt.root().unwrap().properties().next().unwrap().unwrap();
+    assert_eq!(p.name.len(), MAX_PROPERTY_NAME);
+    let long = tree(MAX_PROPERTY_NAME + 1);
+    let fdt = Fdt::parse(&long).unwrap();
+    assert_eq!(walk_err(&long), Some(Error::Limit));
+    let first = fdt.root().unwrap().properties().next().unwrap();
+    assert_eq!(first.err(), Some(Error::Limit));
+    assert_eq!(identify(&long).issue, Some(Error::Limit));
 }
