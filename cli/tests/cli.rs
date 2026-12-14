@@ -42,6 +42,69 @@ fn cli_identify_json() {
 }
 
 #[test]
+fn cli_arm_zimage() {
+    let mut b = vec![0u8; 0x100];
+    b[0x24..0x28].copy_from_slice(&0x016f_2818u32.to_le_bytes());
+    b[0x2c..0x30].copy_from_slice(&0x100u32.to_le_bytes());
+    b[0x30..0x34].copy_from_slice(&0x0403_0201u32.to_le_bytes());
+    // A devicetree appended at the end word: magic and a 40-byte size.
+    b.extend_from_slice(&0xd00d_feedu32.to_be_bytes());
+    b.extend_from_slice(&40u32.to_be_bytes());
+    b.resize(0x128, 0);
+    let f = scratch("z.img", &b);
+    let o = run(&[f.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(0));
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert!(
+        out.contains("\"kind\":\"arm-zimage\",\"arch\":\"arm\",\"bits\":32"),
+        "{out}"
+    );
+    assert!(
+        out.contains("\"arm_zimage\":{\"era\":\"3.17-to-4.14\",\"be8\":false,\"start\":\"0x0\",\"end\":\"0x100\",\"table_offset\":null,\"appended_dtb\":{\"offset\":256,\"length\":40}}"),
+        "{out}"
+    );
+    let o = run(&["--text", f.to_str().unwrap()]);
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert!(
+        out.contains("ARM Linux kernel boot image (zImage)"),
+        "{out}"
+    );
+    assert!(out.contains("kernel 3.17 to 4.14, 0x0 to 0x100"), "{out}");
+    assert!(
+        out.contains("appended devicetree: at 0x100, 40 bytes"),
+        "{out}"
+    );
+}
+
+#[test]
+fn cli_zboot() {
+    let mut b = vec![0u8; 0x80];
+    b[..8].copy_from_slice(b"MZ\0\0zimg");
+    b[8..12].copy_from_slice(&0x80u32.to_le_bytes());
+    b[12..16].copy_from_slice(&8u32.to_le_bytes());
+    b[0x18..0x1c].copy_from_slice(b"gzip");
+    b[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+    b[0x40..0x44].copy_from_slice(b"PE\0\0");
+    b[0x44..0x46].copy_from_slice(&0xaa64u16.to_le_bytes());
+    b.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0x10, 0, 0, 0]);
+    let f = scratch("zb.efi", &b);
+    let o = run(&[f.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(0));
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert!(
+        out.contains("\"kind\":\"efi-zboot\",\"arch\":\"arm64\""),
+        "{out}"
+    );
+    assert!(
+        out.contains("\"zboot\":{\"compression\":\"gzip\",\"payload_offset\":128,\"payload_size\":8,\"uncompressed_size\":16}"),
+        "{out}"
+    );
+    let o = run(&["--text", f.to_str().unwrap()]);
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert!(out.contains("zboot: gzip kernel, 8 bytes at 0x80"), "{out}");
+}
+
+#[test]
 fn cli_text() {
     let f = scratch("b.img", &arm64());
     let o = run(&["--text", f.to_str().unwrap()]);

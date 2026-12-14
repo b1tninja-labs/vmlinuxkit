@@ -374,9 +374,78 @@ fn ident_riscv() {
     }
 }
 
+/// The words of a zImage from `head.S` (v6.12): the magic at 0x24, start, end, the flag, the marker, the table.
+fn arm_zimage(flag_be: bool, magic_be: bool) -> Vec<u8> {
+    let w = |v: u32| {
+        if magic_be {
+            v.to_be_bytes()
+        } else {
+            v.to_le_bytes()
+        }
+    };
+    let mut b = vec![0u8; 0x100];
+    put(&mut b, 0x24, &w(0x016f_2818));
+    put(&mut b, 0x28, &w(0));
+    put(&mut b, 0x2c, &w(0x2000));
+    let lit = |v: u32| {
+        if flag_be {
+            v.to_be_bytes()
+        } else {
+            v.to_le_bytes()
+        }
+    };
+    put(&mut b, 0x30, &lit(0x0403_0201));
+    put(&mut b, 0x34, &lit(0x4545_4545));
+    put(&mut b, 0x38, &w(0x1000));
+    b
+}
+
 #[test]
-#[ignore = "ident.arm-zimage: not built (M1); blocked on confirming the magic (row arm.zimage.magic)"]
-fn ident_arm_zimage() {}
+fn ident_arm_zimage() {
+    for (flag_be, magic_be, endian) in [
+        (false, false, Endian::Little),
+        (true, false, Endian::Big), // BE8
+        (true, true, Endian::Big),  // BE32
+    ] {
+        let d = arm_zimage(flag_be, magic_be);
+        let r = identify(&d);
+        assert_eq!(r.kind, Kind::ArmZImage);
+        assert_eq!(
+            (r.arch, r.bits, r.endian),
+            (Some(Arch::Arm), Some(32), Some(endian))
+        );
+        assert_eq!(r.arm_zimage.unwrap().end, 0x2000);
+        assert_eq!((r.issue, r.efi_stub), (None, None));
+    }
+
+    // The EFI stub: `MZ` in the first word and a PE header at 0x40 (Thumb, 0x1c2) is still a zImage.
+    let mut d = arm_zimage(false, false);
+    put(&mut d, 0, b"MZ");
+    put(&mut d, 0x3c, &0x40u32.to_le_bytes());
+    put(&mut d, 0x40, b"PE\0\0");
+    put(&mut d, 0x44, &0x1c2u16.to_le_bytes());
+    let r = identify(&d);
+    assert_eq!((r.kind, r.arch), (Kind::ArmZImage, Some(Arch::Arm)));
+    assert_eq!(r.efi_stub.unwrap().machine, 0x1c2);
+    // The same file without the magic is a bare PE for Thumb.
+    put(&mut d, 0x24, &[0; 4]);
+    let r = identify(&d);
+    assert_eq!(
+        (r.kind, r.arch, r.bits),
+        (Kind::Pe, Some(Arch::Arm), Some(32))
+    );
+
+    // Cut short after the magic: the kind with the reason; before it: not a zImage.
+    let full = arm_zimage(false, false);
+    let r = identify(&full[..0x3b]);
+    assert_eq!(
+        (r.kind, r.issue, r.arm_zimage),
+        (Kind::ArmZImage, Some(Error::Truncated), None)
+    );
+    for len in 0..0x28 {
+        assert_eq!(identify(&full[..len]).kind, Kind::Unknown, "{len}");
+    }
+}
 
 // `ident.uimage` is built: its test lives in `tests/uimage.rs` beside the uImage fixture.
 
@@ -460,9 +529,137 @@ fn ident_fdt_fit() {
     }
 }
 
+/// An EFI zboot image typed from `zboot-header.S` (v6.12): the DOS stub fields, the compression name at 0x18,
+/// `LINUX_PE_MAGIC` at 0x38, the PE header at 0x40 and the payload at 0x1000 with four size bytes after it.
+fn zboot(machine: u16, comp: &str, stream: &[u8], size_len: usize) -> Vec<u8> {
+    let mut b = vec![0u8; 0x1000];
+    put(&mut b, 0, b"MZ\0\0zimg");
+    put(&mut b, 8, &0x1000u32.to_le_bytes());
+    put(
+        &mut b,
+        0x0c,
+        &u32::try_from(stream.len() - size_len)
+            .unwrap()
+            .to_le_bytes(),
+    );
+    put(&mut b, 0x18, comp.as_bytes());
+    put(&mut b, 0x38, &0x8182_23cdu32.to_le_bytes());
+    put(&mut b, 0x3c, &0x40u32.to_le_bytes());
+    put(&mut b, 0x40, b"PE\0\0");
+    put(&mut b, 0x44, &machine.to_le_bytes());
+    b.extend_from_slice(stream);
+    b
+}
+
 #[test]
-#[ignore = "ident.zboot: not built (M1); blocked on a source (docs/sources.md)"]
-fn ident_zboot() {}
+fn ident_zboot() {
+    // A stream followed by its appended size, 0x0012_3000.
+    let other = [0x28, 0xb5, 0x2f, 0xfd, 1, 2, 3, 4, 0x00, 0x30, 0x12, 0x00];
+    for (machine, arch) in [
+        (0xaa64, Arch::Arm64),
+        (0x5064, Arch::RiscV),
+        (0x6264, Arch::LoongArch),
+    ] {
+        let d = zboot(machine, "zstd22", &other, 4);
+        let r = identify(&d);
+        assert_eq!(r.kind, Kind::Zboot);
+        assert_eq!(
+            (r.arch, r.bits, r.endian),
+            (Some(arch), Some(64), Some(Endian::Little))
+        );
+        let h = r.zboot.unwrap();
+        assert_eq!((h.payload_offset, h.payload_size), (0x1000, 8));
+        assert_eq!(h.compression_name, b"zstd22");
+        assert!(h.linux_pe_magic);
+        assert_eq!(h.uncompressed_size(&d), Ok(0x0012_3000));
+        let p = r.payload.unwrap();
+        assert_eq!(
+            (p.offset, p.length, p.format),
+            (0x1000, 8, PayloadFormat::Compressed(Compression::Zstd))
+        );
+        assert_eq!(r.issue, None);
+    }
+
+    // Every name of Makefile.zboot.
+    for (name, c) in [
+        ("gzip", Compression::Gzip),
+        ("lz4", Compression::Lz4),
+        ("lzma", Compression::Lzma),
+        ("lzo", Compression::Lzo),
+        ("xzkern", Compression::Xz),
+        ("zstd22", Compression::Zstd),
+    ] {
+        let d = zboot(0xaa64, name, &other, 4);
+        assert_eq!(identify(&d).zboot.unwrap().compression(), Some(c), "{name}");
+    }
+
+    // gzip: the size is the last word of the stream, which the payload size includes.
+    let gz = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0x78, 0x56, 0x34, 0x12];
+    let d = zboot(0xaa64, "gzip", &gz, 0);
+    let h = identify(&d).zboot.unwrap();
+    assert_eq!(h.payload_size, 12);
+    assert_eq!(h.uncompressed_size(&d), Ok(0x1234_5678));
+
+    // An unknown name: the payload is still located and its bytes say what they can.
+    let d = zboot(0xaa64, "brotli", &other, 4);
+    let r = identify(&d);
+    assert_eq!(r.zboot.unwrap().compression(), None);
+    assert_eq!(
+        r.payload.unwrap().format,
+        PayloadFormat::Compressed(Compression::Zstd)
+    );
+    assert_eq!(
+        r.zboot.unwrap().uncompressed_size(&d),
+        Err(Error::Unsupported)
+    );
+
+    // Before v6.6 there is no Linux PE magic.
+    let mut old = zboot(0xaa64, "gzip", &gz, 0);
+    put(&mut old, 0x38, &[0; 4]);
+    let r = identify(&old);
+    assert_eq!(r.kind, Kind::Zboot);
+    assert!(!r.zboot.unwrap().linux_pe_magic);
+
+    // Hostile: a payload outside the file, inside the header or empty, an unterminated name, a lost PE header
+    // and every truncation.
+    for (offset, size) in [(0x1000u32, 13u32), (u32::MAX, 4), (8, 4), (0x1000, 0)] {
+        let mut d = zboot(0xaa64, "gzip", &gz, 0);
+        put(&mut d, 8, &offset.to_le_bytes());
+        put(&mut d, 0x0c, &size.to_le_bytes());
+        let r = identify(&d);
+        assert_eq!(
+            (r.kind, r.issue, r.payload),
+            (Kind::Zboot, Some(Error::OutOfRange), None),
+            "{offset} {size}"
+        );
+    }
+    let mut d = zboot(0xaa64, "gzip", &gz, 0);
+    put(&mut d, 0x18, &[b'a'; 0x20]);
+    assert_eq!(identify(&d).issue, Some(Error::Malformed));
+    let mut d = zboot(0xaa64, "gzip", &gz, 0);
+    put(&mut d, 0x40, b"PX");
+    let r = identify(&d);
+    assert_eq!(
+        (r.kind, r.arch, r.issue),
+        (Kind::Zboot, None, Some(Error::BadMagic))
+    );
+    let mut d = zboot(0xaa64, "zstd22", &other, 4);
+    d.truncate(0x1000 + 10);
+    assert_eq!(
+        identify(&d).zboot.unwrap().uncompressed_size(&d),
+        Err(Error::OutOfRange)
+    );
+    let full = zboot(0xaa64, "gzip", &gz, 0);
+    for len in 0..full.len() {
+        let r = identify(&full[..len]);
+        if len >= 8 {
+            assert_eq!(r.kind, Kind::Zboot, "{len}");
+            assert!(r.issue.is_some(), "{len}");
+        } else {
+            assert_eq!(r.kind, Kind::Unknown, "{len}");
+        }
+    }
+}
 
 #[test]
 #[ignore = "ident.other-arch: not built (M1); blocked on a source (docs/sources.md)"]

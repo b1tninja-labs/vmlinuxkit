@@ -1,5 +1,6 @@
 use crate::Error;
 use crate::bytes::{slice, u32_le, u64_le};
+use crate::pe_image::PeImage;
 
 /// Kernel page size recorded in the arm64 header flags (bits 1 and 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +71,25 @@ impl Arm64Header {
             placement_anywhere: flags & 8 != 0,
             pe_offset: u32_le(d, 0x3c)?,
         })
+    }
+
+    /// The PE/COFF headers and section table of an `Image` that is also an EFI application (`head.S` and
+    /// `efi-header.S`, v6.12): the first word starts with `MZ` and the reserved word at 0x3C is the PE header
+    /// offset. `d` is the image this header was read from. `Ok(None)` for an image without the EFI stub.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`PeImage::parse`], and [`Error::Malformed`] when the PE header is for a machine other than ARM64
+    /// (0xaa64).
+    pub fn efi_image<'a>(&self, d: &'a [u8]) -> Result<Option<PeImage<'a>>, Error> {
+        if self.code0 & 0xffff != u32::from(u16::from_le_bytes(*b"MZ")) {
+            return Ok(None);
+        }
+        let pe = PeImage::parse(d)?;
+        if pe.machine != 0xaa64 {
+            return Err(Error::Malformed);
+        }
+        Ok(Some(pe))
     }
 
     /// The load offset a boot loader should use: `text_offset`, or 0x80000 when `image_size` is 0

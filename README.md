@@ -11,12 +11,14 @@ Status: **0.1, first slice** (not published; `publish = false`). Recognised toda
 | x86 `bzImage`/`zImage` (with or without the EFI stub) | boot protocol version and flags, setup size, version string, preferred address, 32/64-bit, payload range and compression |
 | arm64 `Image` (with or without the EFI stub) | endianness, page size, load offset, image size |
 | `vmlinux` (ELF) | architecture, width, byte order, file type, entry point |
+| 32-bit ARM `zImage` (with or without the EFI stub) | byte order, start and end, header era, appended devicetree |
+| EFI zboot image | architecture, compression name, payload range |
 | bare PE/EFI image | machine and PE header offset |
 | `Image.gz`-style compressed wrapper | the compression format |
 
-The roadmap (`ROADMAP.md`) lists what is not built: kallsyms recovery from stripped images, the
-embedded config, rebuilding an ELF with symbols, RISC-V, ARM `zImage`, `uImage`, FIT and unified kernel images. The exported symbol tables are read by `Ksymtab`, from
-section names or by a search of a stripped image; a searched result is evidence, not a parsed field.
+The roadmap (`ROADMAP.md`) lists what is not built: kallsyms recovery from stripped images, rebuilding an ELF with
+symbols, RISC-V, `uImage`, FIT and unified kernel images. The exported symbol tables are read by `Ksymtab`, from section
+names or by a search of a stripped image; a searched result is evidence, not a parsed field.
 
 ## Use
 

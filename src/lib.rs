@@ -17,12 +17,14 @@ mod ikconfig;
 mod kernel_info;
 mod ksymtab;
 mod loader;
+mod loongarch;
 mod meta;
 mod payload;
 mod pe;
 mod pe_image;
 mod riscv;
 mod scan;
+mod sections;
 mod uimage;
 mod uki;
 mod uts;
@@ -30,10 +32,11 @@ mod validate;
 mod vmlinux;
 mod x86;
 mod x86_efi;
+mod zboot;
 mod zstd;
 
 pub use agree::{Agreement, VersionAgreement, version_agreement};
-pub use arm::{AppendedDtb, ArmZImage, arm_inflated_size};
+pub use arm::{AppendedDtb, ArmEra, ArmZImage, arm_inflated_size};
 pub use arm64::{Arm64Header, PageSize};
 pub use bytes::Endian;
 pub use crc32::{Crc32, crc32};
@@ -44,7 +47,10 @@ pub use fdt::{
     Children, Event, Fdt, FdtHeader, MAX_DEPTH, Node, Properties, Property, Reservation,
     Reservations, Walk,
 };
-pub use fit::{Configuration, Configurations, Fit, FitImage, Hash, Hashes, ImageData, Images};
+pub use fit::{
+    Configuration, Configurations, DigestAlgorithm, DigestProvider, Fit, FitImage, Hash, HashCheck,
+    Hashes, ImageData, Images, NoDigests,
+};
 pub use gzip::{GzipHeader, GzipMember, GzipTrailer};
 pub use ident::{Arch, Kind, Report, identify};
 pub use ikconfig::{
@@ -57,12 +63,17 @@ pub use ksymtab::{
     StringRuns, Table, find_ksym_strings,
 };
 pub use loader::BootLoader;
+pub use loongarch::LoongArchHeader;
 pub use meta::{Banner, Banners, MAX_BANNER, Preempt, find_banner, find_banners};
 pub use payload::{Compression, Payload, PayloadFormat, sniff_payload, sniff_wrapper};
 pub use pe::PeHeader;
 pub use pe_image::{CompatEntries, CompatEntry, PeImage, PeSection};
 pub use riscv::RiscvHeader;
 pub use scan::{Candidate, MAX_CANDIDATES, PayloadScan};
+pub use sections::{
+    MAX_NAME, MAX_SECTIONS, SHN_ABS, SHN_LORESERVE, SHN_UNDEF, SHN_XINDEX, SHT_NOBITS, SHT_NULL,
+    SHT_STRTAB, SHT_SYMTAB, SHT_SYMTAB_SHNDX, Section, Sections, Symbol, SymbolTable,
+};
 pub use uimage::{
     UIMAGE_HEADER_LEN, UIMAGE_MAGIC, UIMAGE_NAME_LEN, UImageHeader, uimage_arch_name,
     uimage_comp_name, uimage_os_name, uimage_type_name,
@@ -76,6 +87,7 @@ pub use validate::{ImageClass, ValidateError, Validated, validate_payload};
 pub use vmlinux::{KnownNote, LinkBase, Note, Notes, PT_LOAD, PT_NOTE, Segment, Vmlinux};
 pub use x86::{LoadFlags, X86Setup, XLoadFlags};
 pub use x86_efi::EfiHandover;
+pub use zboot::ZbootHeader;
 pub use zstd::{ZSTD_MAGIC, ZstdFrameHeader};
 
 /// The name of this crate, as Cargo knows it.

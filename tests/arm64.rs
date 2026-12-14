@@ -14,8 +14,9 @@ mod dtb;
 use common::{arm64, put};
 use dtb::{Item, Opts, build, node, prop, pstr, pstrs, pu32, pu64, set_word};
 use vmlinuxkit::{
-    Arm64Header, ArmZImage, Configuration, Endian, Error, Event, Fdt, FdtHeader, Fit, ImageData,
-    PageSize, Reservation, RiscvHeader,
+    Arm64Header, ArmEra, ArmZImage, Configuration, DigestAlgorithm, DigestProvider, Endian, Error,
+    Event, Fdt, FdtHeader, Fit, HashCheck, ImageData, NoDigests, PageSize, Reservation,
+    RiscvHeader,
 };
 
 #[test]
@@ -823,16 +824,140 @@ fn fit_image() {
 }
 
 #[test]
-#[ignore = "arm64.pe: not built (M7)"]
-fn arm64_pe() {}
+fn arm64_pe() {
+    // `head.S` and `efi-header.S` (v6.12): a `ccmp` whose low half is "MZ", `ARM\x64` at 0x38, the PE header
+    // offset at 0x3C, a PE32+ header for ARM64 with `.text` and `.data`.
+    let mut b = arm64(0, 0x2000, 0xa, 0x40);
+    put(&mut b, 0, &0xfa40_5a4du32.to_le_bytes());
+    b.resize(0x1200, 0);
+    let pe = pe32(
+        0xaa64,
+        0x1010,
+        &[(b".text", 0x1000, 0x100), (b".data", 0x1100, 0x100)],
+    );
+    put(&mut b, 0x40, &pe);
+    let h = Arm64Header::parse(&b).unwrap();
+    let img = h.efi_image(&b).unwrap().unwrap();
+    assert_eq!(
+        (
+            img.pe_offset,
+            img.machine,
+            img.optional_magic,
+            img.entry_rva
+        ),
+        (0x40, 0xaa64, 0x20b, 0x1010)
+    );
+    assert_eq!(img.section_count, 2);
+    assert_eq!(img.section(b".data").unwrap().pointer_to_raw_data, 0x1100);
+    assert_eq!(img.entry_file_offset(), Some(0x1010));
+
+    // No "MZ": no EFI stub, whatever the word at 0x3C says.
+    let mut plain = b.clone();
+    put(&mut plain, 0, &0xd503_201fu32.to_le_bytes());
+    let h_plain = Arm64Header::parse(&plain).unwrap();
+    assert_eq!(h_plain.efi_image(&plain), Ok(None));
+
+    // A PE header for another machine, a bad signature and a section table cut short are errors.
+    let mut x86 = b.clone();
+    put(&mut x86, 0x44, &0x8664u16.to_le_bytes());
+    assert_eq!(h.efi_image(&x86).err(), Some(Error::Malformed));
+    let mut bad = b.clone();
+    put(&mut bad, 0x40, b"PX");
+    assert_eq!(h.efi_image(&bad).err(), Some(Error::BadMagic));
+    assert_eq!(h.efi_image(&b[..0xb0]).err(), Some(Error::OutOfRange));
+    let mut far = b.clone();
+    put(&mut far, 0x3c, &u32::MAX.to_le_bytes());
+    assert_eq!(h.efi_image(&far).err(), Some(Error::OutOfRange));
+}
 
 #[test]
-#[ignore = "loongarch.header: not built (M7); blocked on a source (docs/sources.md)"]
-fn loongarch_header() {}
+fn loongarch_header() {
+    // `head.S` (v6.12): "MZ" and a zero word, entry, size, load offset, `LINUX_PE_MAGIC` at 0x38, PE at 0x3C.
+    let mut b = vec![0u8; 0x40];
+    put(&mut b, 0, b"MZ");
+    put(&mut b, 8, &0x0000_0000_0145_1000u64.to_le_bytes());
+    put(&mut b, 0x10, &0x0000_0001_0203_0405u64.to_le_bytes());
+    put(&mut b, 0x18, &0x0000_0000_0020_0000u64.to_le_bytes());
+    put(&mut b, 0x38, &[0xcd, 0x23, 0x82, 0x81]);
+    put(&mut b, 0x3c, &0x40u32.to_le_bytes());
+    let h = vmlinuxkit::LoongArchHeader::parse(&b).unwrap();
+    assert_eq!(
+        (h.kernel_entry, h.image_size, h.load_offset, h.pe_offset),
+        (0x145_1000, 0x1_0203_0405, 0x20_0000, 0x40)
+    );
+    let parse = vmlinuxkit::LoongArchHeader::parse;
+    assert_eq!(parse(&b[..0x3f]), Err(Error::Truncated));
+    for (at, value) in [(0usize, b'N'), (4, b'z'), (0x38, 0)] {
+        let mut bad = b.clone();
+        bad[at] = value;
+        assert_eq!(parse(&bad), Err(Error::BadMagic), "{at}");
+    }
+    assert_eq!(parse(&arm64(0, 1, 0, 0)), Err(Error::BadMagic));
+}
 
 #[test]
-#[ignore = "arm.zimage.header: not built (M7)"]
-fn arm_zimage_header() {}
+fn arm_zimage_header() {
+    // Branch word and the `MZ` EFI variant, typed from `head.S` and `efi-header.S` (v6.12).
+    let mut b = zimage(false, 0x016f_2818, 0, 0x2000, 0x40);
+    put(&mut b, 0x20, &0xea00_0005u32.to_le_bytes());
+    let h = ArmZImage::parse(&b).unwrap();
+    assert_eq!(
+        (h.branch, h.be8, h.endian),
+        (0xea00_0005, false, Endian::Little)
+    );
+    assert_eq!(h.era(), ArmEra::From4_15);
+    assert_eq!(ArmZImage::efi_image(&b), Ok(None));
+
+    // A BE8 build: `ZIMAGE_MAGIC` keeps the magic, start, end and table words reading little-endian and the two
+    // literal words are stored big-endian.
+    let mut be8 = zimage(false, 0x016f_2818, 0x8000, 0x9_8000, 0x1_2340);
+    put(&mut be8, 0x30, &0x0403_0201u32.to_be_bytes());
+    let h = ArmZImage::parse(&be8).unwrap();
+    assert_eq!((h.be8, h.endian), (true, Endian::Big));
+    assert_eq!(
+        (h.start, h.end, h.table_offset),
+        (0x8000, 0x9_8000, 0x1_2340)
+    );
+    assert!(h.endian_flag_ok && h.marker_ok);
+    assert_eq!(h.era(), ArmEra::From4_15);
+
+    // The eras: v3.16 has no flag word, v3.17 to v4.14 no marker.
+    let mut v317 = zimage(false, 0x016f_2818, 0, 0x2000, 0);
+    put(&mut v317, 0x34, &0xe10f_9000u32.to_le_bytes());
+    assert_eq!(ArmZImage::parse(&v317).unwrap().era(), ArmEra::From3_17);
+    let mut old = v317.clone();
+    put(&mut old, 0x30, &0xe321_f0d3u32.to_le_bytes());
+    let h = ArmZImage::parse(&old).unwrap();
+    assert_eq!((h.era(), h.endian), (ArmEra::Before3_17, Endian::Little));
+    // A marker without the flag does not make an old image a new one.
+    put(&mut old, 0x34, &0x4545_4545u32.to_le_bytes());
+    assert_eq!(ArmZImage::parse(&old).unwrap().era(), ArmEra::Before3_17);
+    assert!(ArmZImage::is_present(&old));
+    assert!(ArmZImage::is_present(&zimage(true, 0x016f_2818, 0, 0, 0)));
+    assert!(!ArmZImage::is_present(&old[..0x27]));
+    assert!(!ArmZImage::is_present(&zimage(false, 0x016f_2819, 0, 0, 0)));
+
+    // With the EFI stub: `MZ` in the first word, `e_lfanew` at 0x3C, a PE32 header for Thumb (0x1c2) with
+    // `.text` and `.data`.
+    let efi = efi_zimage();
+    let h = ArmZImage::parse(&efi).unwrap();
+    assert_eq!(h.era(), ArmEra::From4_15);
+    let pe = ArmZImage::efi_image(&efi).unwrap().unwrap();
+    assert_eq!(
+        (pe.pe_offset, pe.machine, pe.optional_magic, pe.entry_rva),
+        (0x40, 0x1c2, 0x10b, 0x1010)
+    );
+    let names: Vec<Vec<u8>> = pe.sections().map(|s| s.name().to_vec()).collect();
+    assert_eq!(names, [b".text".to_vec(), b".data".to_vec()]);
+    assert_eq!(pe.entry_file_offset(), Some(0x1010));
+    assert_eq!(
+        ArmZImage::efi_image(&efi[..0x80]).err(),
+        Some(Error::OutOfRange)
+    );
+    let mut bad = efi.clone();
+    put(&mut bad, 0x40, b"PX");
+    assert_eq!(ArmZImage::efi_image(&bad).err(), Some(Error::BadMagic));
+}
 
 /// A zImage prefix typed from `head.S` and `vmlinux.lds.S` (v6.12): eight nops, the branch, then six words.
 fn zimage(big: bool, magic: u32, start: u32, end: u32, table: u32) -> Vec<u8> {
@@ -905,6 +1030,49 @@ fn arm_zimage_magic() {
 #[ignore = "arm.zimage.table: not built (M7); the meaning of the extension table is not documented in anything read"]
 fn arm_zimage_table() {}
 
+/// A zImage with the EFI stub: `MZ` as the first word of the image, the header words and a PE32 header at 0x40,
+/// typed from `efi-header.S` (v6.12).
+fn efi_zimage() -> Vec<u8> {
+    let mut b = zimage(false, 0x016f_2818, 0, 0x2000, 0x2000);
+    b.resize(0x1200, 0);
+    put(&mut b, 0, &(0x5a4du32 | (0xe225 << 16)).to_le_bytes());
+    put(&mut b, 0x3c, &0x40u32.to_le_bytes());
+    let pe = pe32(
+        0x1c2,
+        0x1010,
+        &[(b".text", 0x1000, 0x100), (b".data", 0x1100, 0x100)],
+    );
+    put(&mut b, 0x40, &pe);
+    b
+}
+
+/// A PE header (signature, COFF header, a PE32 or PE32+ optional header of 0x60 bytes by machine, and the section
+/// table), typed from the PE format's field tables. Sections have the same RVA and file offset.
+fn pe32(machine: u16, entry: u32, sections: &[(&[u8], u32, u32)]) -> Vec<u8> {
+    let magic: u16 = if machine == 0xaa64 { 0x20b } else { 0x10b };
+    let opt = 0x60usize;
+    let mut p = vec![0u8; 24 + opt + sections.len() * 40];
+    put(&mut p, 0, b"PE\0\0");
+    put(&mut p, 4, &machine.to_le_bytes());
+    put(
+        &mut p,
+        6,
+        &u16::try_from(sections.len()).unwrap().to_le_bytes(),
+    );
+    put(&mut p, 20, &u16::try_from(opt).unwrap().to_le_bytes());
+    put(&mut p, 24, &magic.to_le_bytes());
+    put(&mut p, 24 + 16, &entry.to_le_bytes());
+    for (i, (name, at, size)) in sections.iter().enumerate() {
+        let s = 24 + opt + i * 40;
+        put(&mut p, s, name);
+        put(&mut p, s + 8, &size.to_le_bytes());
+        put(&mut p, s + 12, &at.to_le_bytes());
+        put(&mut p, s + 16, &size.to_le_bytes());
+        put(&mut p, s + 20, &at.to_le_bytes());
+    }
+    p
+}
+
 // `uimage.header` and `uimage.codes` are built: their tests moved to `tests/uimage.rs`.
 
 #[test]
@@ -912,5 +1080,110 @@ fn arm_zimage_table() {}
 fn uimage_multi() {}
 
 #[test]
-#[ignore = "fit.hash: not built (M7)"]
-fn fit_hash() {}
+fn fit_hash() {
+    // The data and its digests, computed with Python's `hashlib` and `zlib`.
+    const DATA: &[u8] = b"vmlinuxkit fit kernel data\x00\x01\x02";
+    const CRC: [u8; 4] = [0xc2, 0xd9, 0x33, 0x07];
+    const SHA1: [u8; 20] = [
+        0xe0, 0x5f, 0x92, 0xe6, 0xcd, 0x55, 0x11, 0x51, 0x59, 0x52, 0xcb, 0x4b, 0xb6, 0x64, 0x03,
+        0x80, 0x2a, 0xf5, 0x8a, 0xa7,
+    ];
+    const SHA256: [u8; 32] = [
+        0xce, 0x11, 0x93, 0x9e, 0x28, 0xd5, 0x43, 0xe5, 0xf4, 0x47, 0x2a, 0xb7, 0x5a, 0x06, 0xf8,
+        0x99, 0xe8, 0xdc, 0x8a, 0xa9, 0xda, 0x4d, 0x4a, 0x50, 0x27, 0x96, 0x02, 0x3e, 0xa3, 0x07,
+        0x34, 0x47,
+    ];
+
+    /// Returns the recorded digest, and only for exactly the recorded bytes.
+    struct Recorded {
+        sha256: bool,
+        calls: Vec<(DigestAlgorithm, usize)>,
+    }
+    impl DigestProvider for Recorded {
+        fn digest(&mut self, a: DigestAlgorithm, data: &[u8], out: &mut [u8]) -> bool {
+            self.calls.push((a, out.len()));
+            assert_eq!(data, DATA);
+            match a {
+                DigestAlgorithm::Sha1 => out.copy_from_slice(&SHA1),
+                DigestAlgorithm::Sha256 if self.sha256 => out.copy_from_slice(&SHA256),
+                _ => return false,
+            }
+            true
+        }
+    }
+
+    let hash =
+        |n: &str, algo: &str, value: &[u8]| node(n, vec![pstr("algo", algo), prop("value", value)]);
+    let mut wrong_crc = CRC;
+    wrong_crc[3] ^= 1;
+    let mut wrong_sha1 = SHA1;
+    wrong_sha1[19] ^= 1;
+    let k = kernel_node(
+        "kernel",
+        "k",
+        vec![
+            prop("data", DATA),
+            hash("hash-1", "crc32", &CRC),
+            hash("hash-2", "crc32", &wrong_crc),
+            hash("hash-3", "crc32", &CRC[..3]),
+            hash("hash-4", "sha1", &SHA1),
+            hash("hash-5", "sha1", &wrong_sha1),
+            hash("hash-6", "sha256", &SHA256),
+            hash("hash-7", "sha256", &SHA256[..31]),
+            hash("hash-8", "md5", &[0; 16]),
+            hash("hash-9", "CRC32", &CRC),
+            node("hash-10", vec![prop("value", &CRC)]),
+            node("hash-11", vec![pstr("algo", "crc32")]),
+        ],
+    );
+    let b = build(&fit_tree(vec![k], vec![], None), &Opts::default());
+    let fit = Fit::parse(&b).unwrap();
+    let image = fit.image("kernel").unwrap().unwrap();
+    let hashes: Vec<_> = image.hashes().map(Result::unwrap).collect();
+    let mut with = Recorded {
+        sha256: true,
+        calls: Vec::new(),
+    };
+    let got: Vec<_> = hashes
+        .iter()
+        .map(|h| image.check_hash(h, &mut with))
+        .collect();
+    let (ok, bad, other) = (
+        Ok(HashCheck::Match),
+        Ok(HashCheck::Mismatch),
+        Ok(HashCheck::Unsupported),
+    );
+    let missing = Err(Error::Missing);
+    assert_eq!(
+        got,
+        [
+            ok, bad, bad, ok, bad, ok, bad, other, other, missing, missing
+        ]
+    );
+    assert_eq!(with.calls[0], (DigestAlgorithm::Sha1, 20));
+    assert_eq!(with.calls[2], (DigestAlgorithm::Sha256, 32));
+
+    // Without SHA-256, or without any digest, only what is implemented is answered; CRC-32 always is.
+    let mut without = Recorded {
+        sha256: false,
+        calls: Vec::new(),
+    };
+    assert_eq!(image.check_hash(&hashes[5], &mut without), other);
+    assert_eq!(image.check_hash(&hashes[0], &mut NoDigests), ok);
+    assert_eq!(image.check_hash(&hashes[3], &mut NoDigests), other);
+
+    // Data that is not in the file is an error, not a mismatch.
+    let gone = node(
+        "gone",
+        vec![
+            pstr("type", "kernel"),
+            pu32("data-offset", 0x1000),
+            pu32("data-size", 4),
+            hash("hash-1", "crc32", &CRC),
+        ],
+    );
+    let b = build(&fit_tree(vec![gone], vec![], None), &Opts::default());
+    let image = Fit::parse(&b).unwrap().image("gone").unwrap().unwrap();
+    let h = image.hashes().next().unwrap().unwrap();
+    assert_eq!(image.check_hash(&h, &mut NoDigests), Err(Error::OutOfRange));
+}

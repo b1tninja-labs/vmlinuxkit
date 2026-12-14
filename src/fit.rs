@@ -1,9 +1,11 @@
 //! Flattened Image Tree (FIT) reader: a FIT is a flattened devicetree whose root has `images` and
 //! `configurations` nodes. The property and node names are those of U-Boot's `source_file_format`
-//! document at tag v2024.01 (`docs/sources.md`, "Re-verification for the M7 slice"). Checking the
-//! hashes a node declares is not done here.
+//! document at tag v2024.01 (`docs/sources.md`, "Re-verification for the M7 slice"). Declared hashes are
+//! checked by [`FitImage::check_hash`]: CRC-32 in this crate, SHA-1 and SHA-256 by the caller's
+//! [`DigestProvider`].
 
 use crate::Error;
+use crate::crc32::crc32;
 use crate::fdt::{Children, Fdt, Node};
 
 fn str_prop<'a>(n: &Node<'a>, name: &str) -> Result<Option<&'a str>, Error> {
@@ -22,6 +24,56 @@ fn cells_prop(n: &Node<'_>, name: &str) -> Result<Option<u64>, Error> {
 
 fn unit_name<'a>(n: &Node<'a>) -> Result<&'a str, Error> {
     n.name_str().ok_or(Error::Malformed)
+}
+
+/// A digest the caller computes for [`FitImage::check_hash`]; this crate implements no cryptographic hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DigestAlgorithm {
+    /// SHA-1, 20 bytes (`algo` "sha1").
+    Sha1,
+    /// SHA-256, 32 bytes (`algo` "sha256").
+    Sha256,
+}
+
+impl DigestAlgorithm {
+    /// The digest size in bytes.
+    #[must_use]
+    pub const fn size(self) -> usize {
+        match self {
+            Self::Sha1 => 20,
+            Self::Sha256 => 32,
+        }
+    }
+}
+
+/// The caller's hash functions.
+pub trait DigestProvider {
+    /// Writes the digest of `data` into `out`, which is exactly [`DigestAlgorithm::size`] bytes long, and returns
+    /// true. Returns false when this provider does not implement the algorithm; `out` is then ignored.
+    fn digest(&mut self, algorithm: DigestAlgorithm, data: &[u8], out: &mut [u8]) -> bool;
+}
+
+/// A [`DigestProvider`] with no algorithm: only CRC-32 can be checked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NoDigests;
+
+impl DigestProvider for NoDigests {
+    fn digest(&mut self, _: DigestAlgorithm, _: &[u8], _: &mut [u8]) -> bool {
+        false
+    }
+}
+
+/// The result of checking one `hash-*` node against the image bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HashCheck {
+    /// The declared value is the digest of the image bytes.
+    Match,
+    /// It is not, or it has the wrong length for the algorithm.
+    Mismatch,
+    /// The algorithm is not `crc32`, `sha1` or `sha256`, or the provider does not implement it.
+    Unsupported,
 }
 
 /// A FIT: the tree plus its two mandatory top-level nodes.
@@ -300,6 +352,45 @@ impl<'a> FitImage<'a> {
             ImageData::Position { .. } => Err(Error::Unsupported),
             ImageData::Absent => Err(Error::Missing),
         }
+    }
+
+    /// Checks one of this image's [`Self::hashes`] over [`Self::data`] (the stored, possibly compressed, bytes).
+    /// A `crc32` value is four bytes, big-endian, as U-Boot stores it; `sha1` and `sha256` are computed by
+    /// `digests`. Other algorithms are [`HashCheck::Unsupported`] and the data is not read.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Missing`] when the node has no `algo` or no `value`, and those of [`Self::data`].
+    pub fn check_hash(
+        &self,
+        hash: &Hash<'a>,
+        digests: &mut dyn DigestProvider,
+    ) -> Result<HashCheck, Error> {
+        let algo = hash.algo.ok_or(Error::Missing)?;
+        let algorithm = match algo {
+            "crc32" => None,
+            "sha1" => Some(DigestAlgorithm::Sha1),
+            "sha256" => Some(DigestAlgorithm::Sha256),
+            _ => return Ok(HashCheck::Unsupported),
+        };
+        let value = hash.value.ok_or(Error::Missing)?;
+        let data = self.data()?;
+        let matches = match algorithm {
+            None => value == crc32(data).to_be_bytes(),
+            Some(a) => {
+                let mut buffer = [0u8; 32];
+                let out = &mut buffer[..a.size()];
+                if !digests.digest(a, data, out) {
+                    return Ok(HashCheck::Unsupported);
+                }
+                value == &*out
+            }
+        };
+        Ok(if matches {
+            HashCheck::Match
+        } else {
+            HashCheck::Mismatch
+        })
     }
 
     /// The `hash-*` sub-nodes: the checksums the image declares.
