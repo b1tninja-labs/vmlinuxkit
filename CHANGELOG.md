@@ -37,6 +37,9 @@ Added:
 
 Fixed:
 
+- `Kallsyms::find` on a 64-bit v4.6 to v6.19 layout with the count first (v6.4 on) and an odd number of symbols read
+  `relative_base` 4 bytes early: an ELF image was reported as having no address table, and a raw image got wrong
+  addresses.
 - Reading a devicetree or FIT was quadratic in the input when many properties shared a long name.
 - Many `PT_NOTE` headers over one region made the command print hundreds of megabytes for a small file.
 - A banner or `init_uts_ns` with a build version such as `#2-Alpine` lost the SMP and preempt flags and the timestamp.
