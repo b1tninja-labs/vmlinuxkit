@@ -505,6 +505,34 @@ fn kallsyms_base_address() {
     assert_eq!(k.text_address(), Some(text));
 }
 
+/// An odd symbol count leaves 4 bytes of padding between a 64-bit image's offsets and its `relative_base`.
+#[test]
+fn kallsyms_relative_base_after_padding() {
+    let text = 0xffff_ffff_8100_0000;
+    for (encoding, elf) in [E::BaseRelative, E::BaseRelativePercpu]
+        .into_iter()
+        .flat_map(|e| [(e, true), (e, false)])
+    {
+        let percpu = encoding == E::BaseRelativePercpu;
+        let spec = Spec {
+            align: 8,
+            encoding: if percpu {
+                Encoding::Percpu
+            } else {
+                Encoding::BaseRelative
+            },
+            elf,
+            ..Spec::v7()
+        };
+        for count in [700, 701] {
+            let b = build(&spec, &symbols(count, text, percpu));
+            let k = found(&b);
+            assert_eq!(k.evidence().relative_base, Some(text), "{}", b.syms.len());
+            check("after padding", &b, &k);
+        }
+    }
+}
+
 /// Deterministic noise.
 fn noise(len: usize, mut seed: u64) -> Vec<u8> {
     (0..len)
