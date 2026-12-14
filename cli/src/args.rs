@@ -1,5 +1,7 @@
 //! Hand-rolled argument parsing; the command takes two flags and file names.
 
+use std::ffi::OsString;
+
 /// Output format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -21,7 +23,7 @@ pub enum Command {
         /// Output format.
         format: Format,
         /// Files, in order.
-        files: Vec<String>,
+        files: Vec<OsString>,
     },
 }
 
@@ -30,16 +32,18 @@ pub enum Command {
 /// # Errors
 ///
 /// A message naming the unknown option, or saying that no file was given.
-pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String> {
+pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, String> {
     let mut format = Format::Json;
     let mut files = Vec::new();
     let mut literal = false;
     for a in args {
-        if literal || !a.starts_with('-') || a == "-" {
+        // A file name need not be Unicode; an option is one of the fixed words below.
+        let text = a.to_string_lossy();
+        if literal || !text.starts_with('-') || text == "-" {
             files.push(a);
             continue;
         }
-        match a.as_str() {
+        match text.as_ref() {
             "--" => literal = true,
             "-h" | "--help" => return Ok(Command::Help),
             "-V" | "--version" => return Ok(Command::Version),
@@ -59,7 +63,7 @@ mod tests {
     use super::*;
 
     fn p(a: &[&str]) -> Result<Command, String> {
-        parse(a.iter().map(|s| (*s).to_string()))
+        parse(a.iter().map(OsString::from))
     }
 
     #[test]

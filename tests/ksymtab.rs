@@ -723,3 +723,28 @@ fn ksymtab_real() {
     assert_eq!(first.flags.and_then(vaddr), at("__start___kflagstab"));
     println!("{} exports match System.map", got.len());
 }
+
+/// The section headers are read by the same reader as `vmlinux.sections`, so extended numbering (`e_shnum` of 0 with
+/// the count in section 0, `SHN_XINDEX` with the name table's index there) works here too.
+#[test]
+fn ksymtab_sections_extended_numbering() {
+    for names in [Names::Sections, Names::Symbols] {
+        let o = Opts {
+            names,
+            split: Split::Two,
+            ..Opts::default()
+        };
+        let img = build(o);
+        let shoff = u64::from_le_bytes(img.bytes[40..48].try_into().unwrap()) as usize;
+        let count = u16::from_le_bytes(img.bytes[60..62].try_into().unwrap());
+        let strndx = u16::from_le_bytes(img.bytes[62..64].try_into().unwrap());
+        let mut bytes = img.bytes.clone();
+        bytes[60..62].copy_from_slice(&0u16.to_le_bytes());
+        bytes[62..64].copy_from_slice(&0xffffu16.to_le_bytes());
+        bytes[shoff + 32..shoff + 40].copy_from_slice(&u64::from(count).to_le_bytes());
+        bytes[shoff + 40..shoff + 44].copy_from_slice(&u32::from(strndx).to_le_bytes());
+        let k = Ksymtab::from_sections(&bytes).unwrap();
+        assert_eq!(k.tables()[0].offset, img.ksymtab);
+        assert_eq!(k.tables().len(), 2);
+    }
+}

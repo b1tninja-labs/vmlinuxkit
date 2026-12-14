@@ -4,6 +4,8 @@
 //! the output buffer.
 
 use crate::Error;
+use crate::bytes::u32_le;
+use crate::lzma::LzmaHeader;
 use crate::payload::{Compression, Payload, PayloadFormat};
 use crate::validate::{ValidateError, Validated, validate_payload};
 use crate::zstd::ZstdFrameHeader;
@@ -141,9 +143,9 @@ pub trait Decompressor {
 
 /// Runs `dec` over `input` and returns what it wrote to `buf`, at most `cap` bytes.
 ///
-/// For a Zstandard stream the frame header is read first: a stated content size above the cap is
-/// refused as [`DecompressError::Limit`] before the decompressor runs, and a stream that does not start
-/// with a frame is an [`DecompressError::Input`] error.
+/// For a Zstandard or `.lzma` stream the header is read first: a stated content size above the cap is
+/// refused as [`DecompressError::Limit`] before the decompressor runs, and an input without a readable
+/// header is an [`DecompressError::Input`] error.
 ///
 /// # Errors
 ///
@@ -155,13 +157,13 @@ pub fn decompress_into<'b, D: Decompressor + ?Sized>(
     buf: &'b mut [u8],
     cap: usize,
 ) -> Result<&'b [u8], DecompressError> {
-    if format == Compression::Zstd {
-        let h = ZstdFrameHeader::parse(input)?;
-        if let Some(n) = h.content_size {
-            if usize::try_from(n).map_or(true, |n| n > cap) {
-                return Err(DecompressError::Limit);
-            }
-        }
+    let stated = match format {
+        Compression::Zstd => ZstdFrameHeader::parse(input)?.content_size,
+        Compression::Lzma => LzmaHeader::parse(input)?.uncompressed_size,
+        _ => None,
+    };
+    if stated.is_some_and(|n| usize::try_from(n).map_or(true, |n| n > cap)) {
+        return Err(DecompressError::Limit);
     }
     let mut out = Output::new(buf, cap);
     dec.decompress(format, input, &mut out)?;
@@ -170,6 +172,22 @@ pub fn decompress_into<'b, D: Decompressor + ?Sized>(
 }
 
 impl Payload {
+    /// The uncompressed size that the kernel build appends after a stream: the little-endian `u32` that follows
+    /// this range in `image`. `None` for gzip, whose stream ends in its own size, for a payload that is not a
+    /// compressed stream, and when the four bytes are not inside `image`.
+    ///
+    /// Meant for a payload this crate located (an x86 `bzImage` or an EFI zboot image); for a range the caller
+    /// built it reads whatever follows. The value is the image's claim, not a checked fact.
+    #[must_use]
+    pub fn size_trailer(&self, image: &[u8]) -> Option<u32> {
+        match self.format {
+            PayloadFormat::Compressed(c) if c != Compression::Gzip => {
+                u32_le(image, self.offset.checked_add(self.length)?).ok()
+            }
+            _ => None,
+        }
+    }
+
     /// The payload bytes inside `image`.
     ///
     /// # Errors

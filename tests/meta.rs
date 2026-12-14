@@ -790,3 +790,40 @@ fn meta_ikheaders_real() {
     });
     assert_eq!(tars.count(), 1);
 }
+
+/// `#` is followed by `KBUILD_BUILD_VERSION`, which `init/Makefile` takes as it is: distributions put text there
+/// (`#2-Alpine`, seen on a real Alpine kernel). The flags and the timestamp follow the whole word.
+#[test]
+fn meta_banner_build_version_suffix() {
+    for (uts_line, number, stamp) in [
+        (
+            "#2-Alpine SMP PREEMPT_DYNAMIC 2026-12-02 11:22:33",
+            Some(2),
+            "2026-12-02 11:22:33",
+        ),
+        (
+            "#mybuild SMP PREEMPT_DYNAMIC Mon Jan  1",
+            None,
+            "Mon Jan  1",
+        ),
+    ] {
+        let b = emit("6.12.0-t", "u", "h", "gcc", "ld", uts_line);
+        let p = parse(&b);
+        assert_eq!(p.build_number, number, "{uts_line}");
+        assert!(p.smp, "{uts_line}");
+        assert_eq!(p.preempt, Preempt::Dynamic, "{uts_line}");
+        assert_eq!(p.timestamp, stamp.as_bytes(), "{uts_line}");
+        assert!(p.is_complete(), "{uts_line}");
+        // The final banner wins over the placeholder, numbered or not.
+        let mut img = emit("6.12.0-t", "u", "h", "gcc", "ld", "# SMP PREEMPT_DYNAMIC ");
+        img.push(0);
+        let at = img.len();
+        img.extend_from_slice(&b);
+        assert_eq!(find_banner(&img).map(|x| x.offset), Some(at), "{uts_line}");
+
+        let image = [uts("6.12.0-t", uts_line), uts("6.12.0-t", "# SMP ")].concat();
+        let u = find_uts_name(&image).expect("uts");
+        assert_eq!(u.offset, 0, "{uts_line}");
+        assert!(u.is_complete(), "{uts_line}");
+    }
+}

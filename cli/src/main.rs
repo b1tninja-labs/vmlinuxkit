@@ -9,6 +9,7 @@ mod text;
 use args::{Command, Format};
 use std::fs;
 use std::io::{self, Read, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
 /// Files larger than this are refused instead of read whole; it bounds the memory the command uses.
@@ -21,7 +22,7 @@ prints what each Linux kernel image is (default: one JSON object per line)\n\
   -h, --help, -V, --version\n\
 exit status: 0 all identified, 1 some file unknown, 2 error";
 
-fn read_capped(path: &str) -> io::Result<Vec<u8>> {
+fn read_capped(path: &Path) -> io::Result<Vec<u8>> {
     let file = fs::File::open(path)?;
     if file.metadata()?.is_dir() {
         return Err(io::Error::other("is a directory"));
@@ -35,7 +36,7 @@ fn read_capped(path: &str) -> io::Result<Vec<u8>> {
 }
 
 fn main() -> ExitCode {
-    let (format, files) = match args::parse(std::env::args().skip(1)) {
+    let (format, files) = match args::parse(std::env::args_os().skip(1)) {
         Ok(Command::Help) => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -54,20 +55,21 @@ fn main() -> ExitCode {
     let mut failed = false;
     let mut out = io::stdout().lock();
     for path in &files {
-        match read_capped(path) {
+        let shown = path.to_string_lossy();
+        match read_capped(Path::new(path)) {
             Ok(data) => {
                 let report = vmlinuxkit::identify(&data);
                 unknown |= report.kind == vmlinuxkit::Kind::Unknown;
                 let line = match format {
-                    Format::Json => format!("{}\n", json::render_full(path, &report, &data)),
-                    Format::Text => text::render_full(path, &report, &data),
+                    Format::Json => format!("{}\n", json::render_full(&shown, &report, &data)),
+                    Format::Text => text::render_full(&shown, &report, &data),
                 };
                 if out.write_all(line.as_bytes()).is_err() {
                     return ExitCode::from(2);
                 }
             }
             Err(e) => {
-                eprintln!("vmlinuxkit: {path}: {e}");
+                eprintln!("vmlinuxkit: {}: {e}", text::escape(&shown));
                 failed = true;
             }
         }

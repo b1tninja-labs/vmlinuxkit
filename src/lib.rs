@@ -48,8 +48,8 @@ pub use decompress::{DecompressError, Decompressor, Output, PayloadError, decomp
 pub use elf::{ElfHeader, ElfType};
 pub use error::Error;
 pub use fdt::{
-    Children, Event, Fdt, FdtHeader, MAX_DEPTH, Node, Properties, Property, Reservation,
-    Reservations, Walk,
+    Children, Event, Fdt, FdtHeader, MAX_DEPTH, MAX_PROPERTY_NAME, Node, Properties, Property,
+    Reservation, Reservations, Walk,
 };
 pub use fit::{
     Configuration, Configurations, DigestAlgorithm, DigestProvider, Fit, FitImage, Hash, HashCheck,
@@ -94,7 +94,10 @@ pub use uki::{
 };
 pub use uts::{UTS_FIELD, UTS_NAME_LEN, UtsName, UtsNames, find_uts_name, find_uts_names};
 pub use validate::{ImageClass, ValidateError, Validated, validate_payload};
-pub use vmlinux::{KnownNote, LinkBase, Note, Notes, PT_LOAD, PT_NOTE, Segment, Vmlinux};
+pub use vmlinux::{
+    KnownNote, LinkBase, MAX_NOTE_NAME, MAX_NOTE_SEGMENTS, MAX_NOTES, Note, Notes, PT_LOAD,
+    PT_NOTE, Segment, Vmlinux,
+};
 pub use x86::{LoadFlags, X86Setup, XLoadFlags};
 pub use x86_efi::EfiHandover;
 pub use xz::{XzCheck, XzStream, XzStreamFooter, XzStreamHeader};

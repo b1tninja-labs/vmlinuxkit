@@ -215,25 +215,25 @@ copied.
 - **arm64 header** (`Documentation/arch/arm64/booting.rst`, v6.12, "Image header"): the 64-byte struct (`code0`, `code1`,
   `text_offset` 8, `image_size` 0x10, `flags` 0x18, `res2` to `res4`, `magic` 0x38 = 0x644d5241, `res5` 0x3C "used for PE COFF
   offset"), the little-endian rule from v3.17, the flags bits (0 endianness, 1 to 2 page size 0/4K/16K/64K, 3 placement, 4 to 63
-  reserved) and the image_size 0 / 0x80000 rule. Matches `facts-boot` ง2 exactly.
+  reserved) and the image_size 0 / 0x80000 rule. Matches `facts-boot` ยง2 exactly.
 - **RISC-V header** (`Documentation/arch/riscv/boot-image-header.rst`, v6.12): `code0`, `code1`, `text_offset` 8, `image_size`
   0x10, `flags` 0x18 (bit 0 only), `version` 0x20 (minor bits 0 to 15, major 16 to 31, current 0.2), `res1` 0x24, `res2` 0x28,
   `magic` 0x30 = 0x5643534952 ("RISCV", deprecated as of 0.2), `magic2` 0x38 = 0x05435352 ("RSC\x05"), `res3` 0x3C (PE offset;
-  `code0` is "MZ" with the EFI stub). Matches `facts-boot` ง4. Old images carry only `magic`: the reader accepts either.
+  `code0` is "MZ" with the EFI stub). Matches `facts-boot` ยง4. Old images carry only `magic`: the reader accepts either.
 - **FDT** (Devicetree Specification v0.4, `source/chapter5-flattened-format.rst` in `devicetree-org/devicetree-specification`
   at tag `v0.4`): header of ten big-endian words (`magic` 0xd00dfeed, `totalsize`, `off_dt_struct`, `off_dt_strings`,
   `off_mem_rsvmap`, `version`, `last_comp_version`, `boot_cpuid_phys`, `size_dt_strings`, `size_dt_struct`: offsets 0 to 36, 40
   bytes), version 17 with `last_comp_version` 16, the order header / reservation block / structure block / strings block, the
   8-byte alignment of the reservation block and 4-byte alignment of the structure block, `fdt_reserve_entry` as two u64 ended by
   0/0, and the tokens `FDT_BEGIN_NODE` 1, `FDT_END_NODE` 2, `FDT_PROP` 3 (`len`, `nameoff`, value padded to 4), `FDT_NOP` 4,
-  `FDT_END` 9, with names NUL-terminated and padded to 4 and properties before children. Matches `facts-boot` ง8a. The spec says
+  `FDT_END` 9, with names NUL-terminated and padded to 4 and properties before children. Matches `facts-boot` ยง8a. The spec says
   nothing of versions before 17, so a header with `version` under 17 is refused rather than guessed (the header was shorter).
 - **FIT** (U-Boot `doc/usage/fit/source_file_format.rst` at tag `v2024.01`, the last tag that carries the text: from v2025.01 the
   file is a pointer to FitSpec): root `/images` and `/configurations` mandatory; `default` on `/configurations`; per
   configuration `kernel` or `firmware` (control passes to the firmware), `fdt` (a list of unit names), `loadables`; per image
   `description`, `type`, `arch`, `os`, `compression`, `load`, `entry` (size from the root's `#address-cells`; the reader takes
   four or eight bytes as stored), `data` or the external forms `data-offset` (from the 4-byte boundary after the devicetree) and
-  `data-position` (a machine address), `data-size`, and `hash-N` nodes with `algo` and `value`. FitSpec chapter 5 itself
+  `data-position` (an offset from the start of the FIT; see "Review fixes"), `data-size`, and `hash-N` nodes with `algo` and `value`. FitSpec chapter 5 itself
   (`fitspec.osfw.foundation`) was not read, so a FIT that relies on a rule only FitSpec states is outside the checked set.
   Hash checking is `fit.hash`, not built.
 - **ARM zImage magic** (`arch/arm/boot/compressed/vmlinux.lds.S`, v6.12): `_magic_sig = ZIMAGE_MAGIC(0x016f2818)`, byte-swapped by
@@ -283,7 +283,7 @@ copied.
   One gzip kernel does not close the row (R2, R3).
 ## Re-verification for the M8 slice (2026-12-05)
 
-Re-read as raw text with `curl` and a tag-stripping script (not the summarising fetcher), then compared with `facts-boot` ง9.
+Re-read as raw text with `curl` and a tag-stripping script (not the summarising fetcher), then compared with `facts-boot` ยง9.
 The systemd files are at tag `v258` of `systemd/systemd` on `raw.githubusercontent.com`; read to understand, nothing copied.
 
 - **UAPI.5 Unified Kernel Images** (`https://uapi-group.org/specifications/specs/unified_kernel_image/`, "Version 1.0 Initial
@@ -525,9 +525,30 @@ For `payload.frame.xz`, `payload.frame.lzma`, `payload.frame.lz4` and `payload.f
   specification is held), so it is not verified. bzip2 has no text. `kerneldocs:staging/lzo` describes the raw LZO1X
   instruction stream, says it is not a specification, and says nothing about the `89 4C 5A` `lzop` header.
   `kerneldocs` has nothing on the LZ4 legacy frame beyond the x86 magic number.
-- **Not read:** whether the kernel build appends bytes after an xz, lzma or lz4 payload. `XzStream::parse` and
-  `Lz4LegacyBlocks` expect the stream alone, so a payload range that carries a trailer is refused (xz) or ends in one
-  error after the blocks (lz4). A real kernel of each format (R2) would settle it.
+- **Appended size** (read later, see "Review fixes"): the kernel build appends four bytes after every stream but gzip,
+  so the payload range the crate hands out leaves them off. No real kernel in one of those formats has been read (R2).
+
+## Review fixes (2026-12-13)
+
+Read as files fetched at pinned tags; none is copied into the crate.
+
+- **FIT external data** (U-Boot v2025.10, `boot/image-fit.c`, `fit_image_get_data`): `data-position` is tried first and is
+  an offset from the start of the FIT (`*data = fit + offset`); then `data-offset`, counted from `fdt_totalsize` rounded
+  up to 4; then the `data` property. `tools/fit_image.c` writes `data-position` when `mkimage` is given an external offset
+  (`-p`), as `external_offset + ` the image's place in the data. The tool's own import step prefers `data-offset` when a
+  node has both; the crate follows the boot code.
+- **The size after an x86 payload** (kernel v6.12, `arch/x86/boot/compressed/Makefile`, `scripts/Makefile.lib`,
+  `arch/x86/boot/compressed/mkpiggy.c`, `arch/x86/boot/header.S`): `vmlinux.bin` is compressed with `bzip2_with_size`,
+  `lzma_with_size`, `xzkern_with_size`, `lzo_with_size`, `lz4_with_size` or `zstd22_with_size`, each the compressor's
+  output followed by `size_append`, the uncompressed size as a little-endian `u32`; gzip is plain `gzip`. `mkpiggy` takes
+  the whole file as `z_input_len` (and its last four bytes as the output length), and `header.S` writes that as
+  `payload_length`. So the stream is `payload_length - 4` bytes for every format but gzip.
+  `drivers/firmware/efi/libstub/Makefile.zboot` and `zboot-header.S` already subtract the four (`ZBOOT_SIZE_LEN`) from
+  the zboot header's payload size.
+- **ELF machine 258** is `EM_LOONGARCH` (kernel v6.12, `include/uapi/linux/elf-em.h`).
+- **Build version suffixes** (kernel v6.12, `init/Makefile`): `UTS_VERSION` is `#` and `$(or $(KBUILD_BUILD_VERSION),
+  $(build-version-auto))` as one word of an `echo`, then the flags and the timestamp, cut at 64 bytes. A packager's
+  `KBUILD_BUILD_VERSION` such as `2-Alpine` therefore follows the `#` unchanged.
 
 ## Not read yet
 

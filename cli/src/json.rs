@@ -16,7 +16,7 @@ fn string(out: &mut String, s: &str) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
+            c if c.is_control() => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
             c => out.push(c),
@@ -211,7 +211,8 @@ fn vmlinux_block(o: &mut String, v: &vmlinuxkit::Vmlinux<'_>) {
         );
     }
     o.push_str("],\"notes\":[");
-    for (i, n) in v.notes().enumerate() {
+    let mut notes = v.notes();
+    for (i, n) in notes.by_ref().enumerate() {
         if i > 0 {
             o.push(',');
         }
@@ -238,7 +239,7 @@ fn vmlinux_block(o: &mut String, v: &vmlinuxkit::Vmlinux<'_>) {
             }
         }
     }
-    o.push_str("]}");
+    let _ = write!(o, "],\"notes_truncated\":{}}}", notes.truncated());
 }
 
 fn banner_block(o: &mut String, b: &vmlinuxkit::Banner<'_>) {
@@ -376,8 +377,9 @@ pub fn render(file: &str, r: &Report<'_>) -> String {
     render_full(file, r, &[])
 }
 
-/// Renders one report as a single-line JSON object. Absent facts are `null`, except the blocks added after
-/// the first slice (`riscv`, `fdt`, `uimage`, `vmlinux`, `banner`), which appear only when the image has them.
+/// Renders one report as a single-line JSON object. Absent facts are `null`, except the blocks added after the
+/// first slice (`riscv`, `arm_zimage`, `zboot`, `fdt`, `uimage`, `vmlinux`, `banner`) and the `..._issue` keys,
+/// which appear only when the image has them.
 #[allow(clippy::too_many_lines)] // one flat field-by-field writer reads better than nine helpers
 pub fn render_full(file: &str, r: &Report<'_>, data: &[u8]) -> String {
     let extra = Extra::gather(r, data);
@@ -412,20 +414,16 @@ pub fn render_full(file: &str, r: &Report<'_>, data: &[u8]) -> String {
                 x.loadflags.loaded_high,
                 x.relocatable.map_or("null".to_string(), |b| b.to_string()),
             );
-            if let Some(v) = x.version_string {
-                o.push_str(",\"version\":");
-                string(&mut o, &String::from_utf8_lossy(v));
-            }
-            if let Some(a) = x.pref_address {
-                let _ = write!(o, ",\"pref_address\":\"{a:#x}\"");
-            }
-            if let Some(f) = x.xloadflags {
-                let _ = write!(
-                    o,
-                    ",\"kernel_64\":{},\"efi_handover_64\":{}",
-                    f.kernel_64, f.efi_handover_64
-                );
-            }
+            o.push_str(",\"version\":");
+            opt_bytes(&mut o, x.version_string);
+            let _ = write!(o, ",\"pref_address\":{}", opt_hex(x.pref_address));
+            let flag = |v: Option<bool>| v.map_or("null".to_string(), |b| b.to_string());
+            let _ = write!(
+                o,
+                ",\"kernel_64\":{},\"efi_handover_64\":{}",
+                flag(x.xloadflags.map(|f| f.kernel_64)),
+                flag(x.xloadflags.map(|f| f.efi_handover_64))
+            );
             x86_extra(&mut o, x, &extra);
             o.push('}');
         }
@@ -482,6 +480,8 @@ pub fn render_full(file: &str, r: &Report<'_>, data: &[u8]) -> String {
                     bytes(&mut o, s.name());
                 }
                 o.push(']');
+            } else {
+                o.push_str(",\"entry_rva\":null,\"sections\":null");
             }
             o.push('}');
         }
@@ -494,9 +494,12 @@ pub fn render_full(file: &str, r: &Report<'_>, data: &[u8]) -> String {
                 PayloadFormat::Elf => "elf",
                 PayloadFormat::Unknown | _ => "unknown",
             };
+            let trailer = p
+                .size_trailer(data)
+                .map_or_else(|| "null".to_string(), |v| v.to_string());
             let _ = write!(
                 o,
-                ",\"payload\":{{\"offset\":{},\"length\":{},\"format\":\"{fmt}\"}}",
+                ",\"payload\":{{\"offset\":{},\"length\":{},\"format\":\"{fmt}\",\"size_trailer\":{trailer}}}",
                 p.offset, p.length
             );
         }

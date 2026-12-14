@@ -69,11 +69,11 @@ impl<'a> UtsName<'a> {
         shaped.then_some(u)
     }
 
-    /// True when a build number follows the `#`: the structure of the final link, not the placeholder
+    /// True when a build version follows the `#`: the structure of the final link, not the placeholder
     /// (`# SMP ...`) the kernel links first.
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        self.version.get(1).is_some_and(u8::is_ascii_digit)
+        self.version.get(1).is_some_and(|&c| c != b' ')
     }
 }
 
@@ -112,7 +112,7 @@ pub fn find_uts_names(d: &[u8]) -> UtsNames<'_> {
     UtsNames { data: d, pos: 0 }
 }
 
-/// The name of an image: the last one with a build number, or the last one at all.
+/// The name of an image: the last one with a build version, or the last one at all.
 ///
 /// A kernel image can hold the placeholder before the final structure, and an Alpine 7.3.7 `vmlinux` holds two
 /// identical complete copies of which the later one is `init_uts_ns` in its `System.map`. `None` when nothing has

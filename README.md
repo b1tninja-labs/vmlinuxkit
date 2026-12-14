@@ -4,25 +4,39 @@ Read-only, sans-I/O reader for Linux kernel images. Give it bytes; it tells you 
 does, and where the compressed payload is. It never decompresses, boots, emulates or executes anything, does no I/O,
 uses no `unsafe` and has no dependencies.
 
-Status: **0.1, first slice** (not published; `publish = false`). Recognised today:
+Status: **0.1.0 was published on crates.io on 2026-12-05** (`vmlinuxkit` and `vmlinuxkit-cli`). This README describes
+the main branch; `CHANGELOG.md` separates the release from what is not released yet.
+
+In 0.1.0, `identify` recognises:
 
 | Input | Reported |
 |---|---|
 | x86 `bzImage`/`zImage` (with or without the EFI stub) | boot protocol version and flags, setup size, version string, preferred address, 32/64-bit, payload range and compression |
 | arm64 `Image` (with or without the EFI stub) | endianness, page size, load offset, image size |
+| RISC-V `Image` (with or without the EFI stub) | header version, endianness, text offset, image size |
 | `vmlinux` (ELF) | architecture, width, byte order, file type, entry point |
-| 32-bit ARM `zImage` (with or without the EFI stub) | byte order, start and end, header era, appended devicetree |
-| EFI zboot image | architecture, compression name, payload range |
-| bare PE/EFI image | machine and PE header offset |
+| flattened devicetree and FIT | header; a FIT is told apart from a plain devicetree |
+| legacy U-Boot `uImage` | the header and its os, arch, type and compression codes |
+| PE/EFI image and unified kernel image (UKI) | machine and PE header offset; a `.linux` section makes it a UKI |
 | `Image.gz`-style compressed wrapper | the compression format |
 
-The library also searches a stripped `vmlinux` or raw image for its `kallsyms` tables (`Kallsyms::find`) and reports
-what it saw (`Kallsyms::evidence`): it is a search, not a parse, and only the v7.0 layout has been checked against a
-`System.map`. The exported symbol tables are read by `Ksymtab`, from section names or by a search of a stripped image; a
-searched result is evidence, not a parsed field.
+0.1.0 also reads the FIT tree, UKI sections and addons, the version banner, `vmlinux` program headers and notes, gzip
+and Zstandard headers, and offers a decompressor trait that you implement.
 
-The roadmap (`ROADMAP.md`) lists what is not built: rebuilding an ELF with symbols, RISC-V, `uImage`, FIT and unified
-kernel images.
+On main and not released yet:
+
+- `identify` reports a 32-bit ARM `zImage` and an EFI zboot image; the `LoongArch` header is read.
+- `vmlinux` section headers and symbol table; the arm64 `Image` PE section table.
+- A search of a stripped `vmlinux` or raw image for its `kallsyms` tables (`Kallsyms::find`), which reports what it saw
+  (`Kallsyms::evidence`): it is a search, not a parse, and only the v7.0 layout has been checked against a `System.map`.
+- The exported symbol tables (`Ksymtab`), from section names or by a search; a searched result is evidence, not a parsed
+  field.
+- `init_uts_ns`, the embedded kernel config, a comparison of the version sources, FIT hash checking, and xz, `.lzma` and
+  LZ4 headers.
+- The fixes listed under "Unreleased" in `CHANGELOG.md`, some of which change behaviour.
+
+The roadmap (`ROADMAP.md`) lists what is not built or not yet checked against a real input: rebuilding an ELF with
+symbols, the recovery reports in the command, and bzip2 and lzo headers among them.
 
 ## Use
 

@@ -15,8 +15,8 @@ use common::{arm64, put};
 use dtb::{Item, Opts, build, node, prop, pstr, pstrs, pu32, pu64, set_word};
 use vmlinuxkit::{
     Arm64Header, ArmEra, ArmZImage, Configuration, DigestAlgorithm, DigestProvider, Endian, Error,
-    Event, Fdt, FdtHeader, Fit, HashCheck, ImageData, NoDigests, PageSize, Reservation,
-    RiscvHeader,
+    Event, Fdt, FdtHeader, Fit, HashCheck, ImageData, MAX_PROPERTY_NAME, NoDigests, PageSize,
+    Reservation, RiscvHeader, identify,
 };
 
 #[test]
@@ -788,20 +788,62 @@ fn fit_image() {
         Fit::parse(&b).unwrap().image("k").err(),
         Some(Error::Malformed)
     );
-    // data-position is an address, not a place in this file.
+    // data-position counts from the start of the FIT (U-Boot `fit_image_get_data`, v2025.10), which is what
+    // `mkimage -E -p` writes.
+    // "KERNEL" ends the blob, and the value of the property does not change the length of the tree.
+    let probe = ext(vec![pu32("data-position", 0), pu32("data-size", 6)]);
+    let position = u32::try_from(probe.len() - b"KERNEL".len()).unwrap();
+    let b = ext(vec![pu32("data-position", position), pu32("data-size", 6)]);
+    let k = Fit::parse(&b).unwrap().image("k").unwrap().unwrap();
+    assert_eq!(
+        k.data,
+        ImageData::Position {
+            address: position.into(),
+            size: 6
+        }
+    );
+    assert_eq!(k.data().unwrap(), b"KERNEL");
     let b = ext(vec![
         pu32("data-position", 0x4000_0000),
         pu32("data-size", 6),
     ]);
     let k = Fit::parse(&b).unwrap().image("k").unwrap().unwrap();
+    assert_eq!(k.data(), Err(Error::OutOfRange));
+    let b = ext(vec![pu64("data-position", u64::MAX), pu32("data-size", 6)]);
+    let k = Fit::parse(&b).unwrap().image("k").unwrap().unwrap();
+    assert_eq!(k.data(), Err(Error::OutOfRange));
+    let b = ext(vec![pu32("data-position", 0)]);
     assert_eq!(
-        k.data,
-        ImageData::Position {
-            address: 0x4000_0000,
-            size: 6
-        }
+        Fit::parse(&b).unwrap().image("k").err(),
+        Some(Error::Malformed)
     );
-    assert_eq!(k.data(), Err(Error::Unsupported));
+    // U-Boot looks for data-position, then data-offset, then inline data: the first one present wins.
+    for (extra, expected) in [
+        (
+            vec![
+                prop("data", b"INLINE"),
+                pu32("data-offset", 4),
+                pu32("data-size", 6),
+            ],
+            ImageData::External { offset: 4, size: 6 },
+        ),
+        (
+            vec![
+                prop("data", b"INLINE"),
+                pu32("data-offset", 4),
+                pu32("data-position", 0x30),
+                pu32("data-size", 6),
+            ],
+            ImageData::Position {
+                address: 0x30,
+                size: 6,
+            },
+        ),
+    ] {
+        let b = ext(extra);
+        let k = Fit::parse(&b).unwrap().image("k").unwrap().unwrap();
+        assert_eq!(k.data, expected);
+    }
 
     // A property of the wrong shape is a format error.
     for bad in [
@@ -1186,4 +1228,24 @@ fn fit_hash() {
     let image = Fit::parse(&b).unwrap().image("gone").unwrap().unwrap();
     let h = image.hashes().next().unwrap().unwrap();
     assert_eq!(image.check_hash(&h, &mut NoDigests), Err(Error::OutOfRange));
+}
+
+/// A property name is looked up in the strings block once per property, so the lookup is bounded: without the bound
+/// one long name shared by every property makes reading the tree quadratic (a 4 MiB input took minutes).
+#[test]
+fn fdt_property_name_cap() {
+    let tree = |len: usize| {
+        let name = "n".repeat(len);
+        build(&node("", vec![prop(&name, &[])]), &Opts::default())
+    };
+    let longest = tree(MAX_PROPERTY_NAME);
+    let fdt = Fdt::parse(&longest).unwrap();
+    let p = fdt.root().unwrap().properties().next().unwrap().unwrap();
+    assert_eq!(p.name.len(), MAX_PROPERTY_NAME);
+    let long = tree(MAX_PROPERTY_NAME + 1);
+    let fdt = Fdt::parse(&long).unwrap();
+    assert_eq!(walk_err(&long), Some(Error::Limit));
+    let first = fdt.root().unwrap().properties().next().unwrap();
+    assert_eq!(first.err(), Some(Error::Limit));
+    assert_eq!(identify(&long).issue, Some(Error::Limit));
 }

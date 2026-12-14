@@ -8,7 +8,7 @@ use vmlinuxkit::{
     GzipMember, GzipTrailer, ImageClass, Kind, Lz4FrameHeader, Lz4LegacyBlock, Lz4LegacyBlocks,
     LzmaHeader, MAX_CANDIDATES, Output, Payload, PayloadError, PayloadFormat, PayloadScan,
     X86Setup, XzCheck, XzStream, XzStreamFooter, XzStreamHeader, ZstdFrameHeader,
-    arm_inflated_size, crc32, decompress_into, sniff_payload, validate_payload,
+    arm_inflated_size, crc32, decompress_into, identify, sniff_payload, validate_payload,
 };
 
 /// The simplest decompressor there is: it ignores the codec and treats everything after the two
@@ -225,7 +225,8 @@ fn payload_sniff_scan() {
     let by =
         |img: &[u8], c: Compression| scan_all(img).into_iter().find(|x| x.format == c).unwrap();
     assert_eq!(by(&img, Compression::Gzip).header_ok, Some(false)); // planted without the rest of a header
-    assert_eq!(by(&img, Compression::Xz).header_ok, None);
+    assert_eq!(by(&img, Compression::Xz).header_ok, Some(false));
+    assert_eq!(by(&img, Compression::Bzip2).header_ok, None);
     let gz = want[0].0;
     put(&mut img, gz, &[0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 3]);
     assert_eq!(by(&img, Compression::Gzip).header_ok, Some(true));
@@ -1284,3 +1285,135 @@ fn payload_frame_lz4_legacy() {
 #[test]
 #[ignore = "payload.frame.others: bzip2 and lzo not built (M3); blocked on a source (docs/sources.md)"]
 fn payload_frame_others() {}
+
+/// For every format but gzip the kernel build appends the uncompressed size as four little-endian bytes
+/// (`*_with_size` in `scripts/Makefile.lib`), and `payload_length` counts them. They are not part of the stream.
+#[test]
+fn payload_size_trailer() {
+    let with_size = |stream: &[u8]| {
+        let mut p = stream.to_vec();
+        p.extend_from_slice(&0x0012_3456u32.to_le_bytes());
+        p
+    };
+    for stream in [XZ.to_vec(), lz4_legacy()] {
+        let payload = with_size(&stream);
+        let img = Bz {
+            payload: &payload,
+            ..Bz::default()
+        }
+        .build();
+        let p = payload_of(&img);
+        assert_eq!(p.length, stream.len());
+        assert_eq!(p.bytes(&img).unwrap(), &stream[..]);
+        assert_eq!(p.size_trailer(&img), Some(0x0012_3456));
+        assert_eq!(identify(&img).payload, Some(p));
+        // The decompressor is handed the stream alone.
+        let mut dec = Stored::default();
+        p.decompress(&img, &mut dec, &mut vec![0u8; 0x1000], 0x1000)
+            .unwrap();
+        assert_eq!(dec.input, stream);
+    }
+    let img = Bz {
+        payload: &with_size(&XZ),
+        ..Bz::default()
+    }
+    .build();
+    assert!(XzStream::parse(payload_of(&img).bytes(&img).unwrap()).is_ok());
+    let img = Bz {
+        payload: &with_size(&lz4_legacy()),
+        ..Bz::default()
+    }
+    .build();
+    let blocks = Lz4LegacyBlocks::parse(payload_of(&img).bytes(&img).unwrap()).unwrap();
+    assert_eq!(blocks.map(Result::unwrap).count(), 2);
+    // The other formats the build appends to.
+    for magic in [
+        &b"BZh9"[..],
+        &[0x5d, 0, 0, 0],
+        &[0x89, 0x4c, 0x5a, 0],
+        &[0x28, 0xb5, 0x2f, 0xfd],
+    ] {
+        let payload = with_size(magic);
+        let img = Bz {
+            payload: &payload,
+            ..Bz::default()
+        }
+        .build();
+        let p = payload_of(&img);
+        assert_eq!(p.length, magic.len(), "{magic:?}");
+        assert_eq!(p.size_trailer(&img), Some(0x0012_3456), "{magic:?}");
+    }
+    // A gzip stream ends in its own size, and an ELF payload has none: nothing is cut off.
+    for payload in [gzip_member(), with_size(b"\x7fELF\x02\x01\x01\x00")] {
+        let img = Bz {
+            payload: &payload,
+            ..Bz::default()
+        }
+        .build();
+        let p = payload_of(&img);
+        assert_eq!(p.length, payload.len());
+        assert_eq!(p.size_trailer(&img), None);
+    }
+}
+
+/// The gzip header check of the scan looks only so far for the end of a file name: without the bound an image full
+/// of signatures with `FNAME` set costs the image size times the number of candidates.
+#[test]
+fn payload_sniff_scan_bounded_header() {
+    let name = |len: usize| {
+        let mut img = vec![0x1f, 0x8b, 0x08, 0x08, 0, 0, 0, 0, 0, 3];
+        img.resize(10 + len, b'a');
+        img.push(0);
+        img.extend_from_slice(&[0; 16]);
+        img
+    };
+    assert_eq!(scan_all(&name(100))[0].header_ok, Some(true));
+    // Longer than the window: not decided, rather than read to the end.
+    assert_eq!(scan_all(&name(1 << 20))[0].header_ok, None);
+    // Cut short by the end of the image itself is still a no.
+    let short = &name(100)[..50];
+    assert_eq!(scan_all(short)[0].header_ok, Some(false));
+}
+
+/// The formats whose headers the crate reads say whether the header parses.
+#[test]
+fn payload_sniff_scan_header_evidence() {
+    let first = |d: &[u8]| scan_all(d)[0].header_ok;
+    assert_eq!(first(&XZ), Some(true));
+    let mut bad = XZ;
+    bad[8] ^= 1; // the CRC-32 of the stream flags
+    assert_eq!(first(&bad), Some(false));
+    assert_eq!(first(&lz4_legacy()), Some(true));
+    // A block size of zero.
+    assert_eq!(first(&[0x02, 0x21, 0x4c, 0x18, 0, 0, 0, 0]), Some(false));
+    // `.lzma` has no magic: the check is only that the 13 bytes are there.
+    let mut lzma = vec![0x5d, 0, 0, 0, 1]; // 16 MiB dictionary
+    lzma.extend_from_slice(&[0xff; 8]);
+    assert_eq!(first(&lzma), Some(true));
+    assert_eq!(first(&lzma[..12]), Some(false));
+}
+
+#[test]
+fn payload_decompress_lzma_size_cap() {
+    let stream = |size: u64| {
+        let mut s = vec![0x5d, 0, 0, 0x80, 0];
+        s.extend_from_slice(&size.to_le_bytes());
+        s.extend_from_slice(&[0; 4]);
+        s
+    };
+    let mut buf = [0u8; 64];
+    let mut dec = Stored::default();
+    let r = decompress_into(&mut dec, Compression::Lzma, &stream(65), &mut buf, 64);
+    assert_eq!(r, Err(DecompressError::Limit));
+    assert_eq!(dec.calls, 0);
+    // At the cap, and unknown, the decompressor runs.
+    for size in [64, u64::MAX] {
+        let mut dec = Stored::default();
+        decompress_into(&mut dec, Compression::Lzma, &stream(size), &mut buf, 64).unwrap();
+        assert_eq!(dec.calls, 1, "{size}");
+    }
+    let mut dec = Stored::default();
+    let r = decompress_into(&mut dec, Compression::Lzma, &[0x5d, 0, 0], &mut buf, 64);
+    assert_eq!(r, Err(DecompressError::Input(Error::Truncated)));
+    assert_eq!(dec.calls, 0);
+}

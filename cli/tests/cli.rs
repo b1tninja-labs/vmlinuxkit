@@ -39,6 +39,27 @@ fn cli_identify_json() {
         "{out}"
     );
     assert_eq!(out.lines().count(), 1);
+
+    // Absent facts are null, not missing keys: a protocol 2.00 setup header has none of these fields, and an
+    // EFI stub whose section table is cut off has no sections.
+    let mut b = vec![0u8; 0x800];
+    b[..2].copy_from_slice(b"MZ");
+    b[0x3c] = 0x40;
+    b[0x40..0x44].copy_from_slice(b"PE\0\0");
+    b[0x44..0x46].copy_from_slice(&0x8664u16.to_le_bytes());
+    b[0x46..0x48].copy_from_slice(&0xffffu16.to_le_bytes()); // NumberOfSections past the limit
+    b[0x1fe..0x200].copy_from_slice(&0xaa55u16.to_le_bytes());
+    b[0x202..0x206].copy_from_slice(b"HdrS");
+    b[0x206..0x208].copy_from_slice(&0x0200u16.to_le_bytes());
+    let f = scratch("old.img", &b);
+    let out = String::from_utf8(run(&[f.to_str().unwrap()]).stdout).unwrap();
+    for want in [
+        "\"relocatable\":null",
+        "\"version\":null,\"pref_address\":null,\"kernel_64\":null,\"efi_handover_64\":null",
+        "\"entry_rva\":null,\"sections\":null}",
+    ] {
+        assert!(out.contains(want), "missing {want} in {out}");
+    }
 }
 
 #[test]
@@ -158,8 +179,23 @@ fn cli_exit_codes() {
     assert!(String::from_utf8(o.stdout).unwrap().contains("arm64-image"));
 }
 
+/// Files over 256 MiB are refused. The file is sparse: only its length is set.
+fn cli_hostile_size_cap() {
+    let p = scratch("big.bin", b"");
+    let f = std::fs::File::options().write(true).open(&p).unwrap();
+    f.set_len((256 << 20) + 1).unwrap();
+    drop(f);
+    let o = run(&[p.to_str().unwrap()]);
+    std::fs::remove_file(&p).unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert_eq!(o.stdout, [] as [u8; 0]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("larger than 256 MiB"), "{err}");
+}
+
 #[test]
 fn cli_hostile() {
+    cli_hostile_size_cap();
     let dir = scratch("e.bin", b"").parent().unwrap().to_path_buf();
     let empty = dir.join("e.bin");
     let o = run(&[empty.to_str().unwrap()]);
@@ -361,4 +397,114 @@ fn cli_x86_blocks() {
     let out = String::from_utf8(run(&["--text", f.to_str().unwrap()]).stdout).unwrap();
     assert!(out.contains("boot loader: not set"), "{out}");
     assert!(!out.contains("LILO"), "{out}");
+}
+
+#[test]
+fn cli_notes_amplification() {
+    // 1000 PT_NOTE headers over one region of 1000 empty notes: a small file that asked for a million notes.
+    let (headers, region) = (1000usize, 12_000usize);
+    let at = 64 + 56 * headers;
+    let mut b = vec![0u8; at + region];
+    b[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    b[16] = 2;
+    b[18] = 62;
+    b[32..40].copy_from_slice(&64u64.to_le_bytes());
+    b[54..56].copy_from_slice(&56u16.to_le_bytes());
+    b[56..58].copy_from_slice(&(headers as u16).to_le_bytes());
+    for i in 0..headers {
+        let p = 64 + 56 * i;
+        b[p] = 4;
+        b[p + 8..p + 16].copy_from_slice(&(at as u64).to_le_bytes());
+        b[p + 32..p + 40].copy_from_slice(&(region as u64).to_le_bytes());
+    }
+    let f = scratch("amp.elf", &b);
+    let o = run(&[f.to_str().unwrap()]);
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert!(out.len() < 200_000, "{} bytes of output", out.len());
+    assert!(out.contains("\"notes_truncated\":true"), "no mark");
+    let o = run(&["--text", f.to_str().unwrap()]);
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert!(out.len() < 100_000, "{} bytes of output", out.len());
+    assert!(out.contains("warning: notes truncated"), "no mark");
+}
+
+/// Names and strings come from the image: none of them may reach the terminal as a control character.
+#[test]
+fn cli_control_characters_escaped() {
+    let mut uimage = vec![0u8; 64];
+    uimage[..4].copy_from_slice(&0x2705_1956u32.to_be_bytes());
+    let name = b"\x1b[2J\x1b[31mX\nok: \xc2\x9b\x7f";
+    uimage[32..32 + name.len()].copy_from_slice(name);
+
+    // The vmlinux of the other tests, with an escape in a note name and in the build salt.
+    let mut elf = vmlinux_elf();
+    let at = |b: &[u8], w: &[u8]| b.windows(w.len()).position(|x| x == w).unwrap();
+    let gnu = at(&elf, b"GNU\0");
+    elf[gnu] = 0x1b;
+    let salty = at(&elf, b"salty");
+    elf[salty] = 0x1b;
+
+    // An x86 version string.
+    let mut x86 = vec![0u8; 0x2000];
+    x86[0x1f1] = 4;
+    x86[0x1fe..0x200].copy_from_slice(&0xaa55u16.to_le_bytes());
+    x86[0x202..0x206].copy_from_slice(b"HdrS");
+    x86[0x206..0x208].copy_from_slice(&0x020fu16.to_le_bytes());
+    x86[0x20e..0x210].copy_from_slice(&0x400u16.to_le_bytes());
+    x86[0x600..0x607].copy_from_slice(b"6.1\x1b]0;");
+
+    for (name, image) in [("esc.uimage", uimage), ("esc.elf", elf), ("esc.x86", x86)] {
+        let f = scratch(name, &image);
+        for flag in ["--text", "--json"] {
+            let o = run(&[flag, f.to_str().unwrap()]);
+            let out = String::from_utf8(o.stdout).unwrap();
+            let raw: Vec<char> = out
+                .chars()
+                .filter(|&c| c.is_control() && c != '\n')
+                .collect();
+            assert!(raw.is_empty(), "{name} {flag}: {raw:?}");
+            assert!(
+                out.contains("1b") || out.contains("x1b"),
+                "{name} {flag}: {out}"
+            );
+        }
+    }
+    let f = scratch("esc2.uimage", &{
+        let mut u = vec![0u8; 64];
+        u[..4].copy_from_slice(&0x2705_1956u32.to_be_bytes());
+        u[32..35].copy_from_slice(b"a\nb");
+        u
+    });
+    let o = run(&["--text", f.to_str().unwrap()]);
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert!(out.contains(r#"name "a\x0ab""#), "{out}");
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn cli_non_unicode_file_name() {
+    #[cfg(windows)]
+    let name = {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&[b'n'.into(), 0xd800, b'n'.into()])
+    };
+    #[cfg(target_os = "linux")]
+    let name = {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(vec![b'n', 0xff, b'n'])
+    };
+    let dir = scratch("seed", b"").parent().unwrap().to_path_buf();
+    let path = dir.join(name);
+    std::fs::write(&path, arm64()).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_vmlinuxkit"))
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(String::from_utf8(o.stdout).unwrap().contains("arm64-image"));
 }

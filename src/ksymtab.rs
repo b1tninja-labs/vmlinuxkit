@@ -13,7 +13,8 @@
 
 use crate::Error;
 use crate::Vmlinux;
-use crate::bytes::{Endian, u16_e, u32_e, u64_e};
+use crate::bytes::{Endian, u32_e, u64_e};
+use crate::sections::{Sections as ElfSections, SymbolTable};
 
 /// The fewest consecutive entries the search accepts as a table.
 pub const MIN_RUN: usize = 8;
@@ -914,126 +915,22 @@ const NAMES: [&[u8]; 5] = [
     b"__kflagstab",
 ];
 
-/// The fields of one section header this module reads (gABI Figure 4-8).
-#[derive(Clone, Copy)]
-struct Shdr {
-    name: u32,
-    kind: u32,
-    addr: u64,
-    offset: u64,
-    size: u64,
-    link: u32,
-    entry_size: u64,
-}
-
-struct Headers<'a> {
-    data: &'a [u8],
-    wide: bool,
-    endian: Endian,
-    table: usize,
-    size: usize,
-    count: usize,
-}
-
-impl Headers<'_> {
-    fn get(&self, i: usize) -> Option<Shdr> {
-        if i >= self.count {
-            return None;
-        }
-        let (d, e, at) = (self.data, self.endian, self.table + i * self.size);
-        let word = |o: usize| u32_e(d, at + o, e).ok();
-        let long = |o: usize| u64_e(d, at + o, e).ok();
-        let off = |narrow: usize, wide: usize| {
-            if self.wide {
-                long(wide)
-            } else {
-                word(narrow).map(u64::from)
-            }
-        };
-        Some(Shdr {
-            name: word(0)?,
-            kind: word(4)?,
-            addr: off(12, 16)?,
-            offset: off(16, 24)?,
-            size: off(20, 32)?,
-            link: word(if self.wide { 40 } else { 24 })?,
-            entry_size: off(36, 56)?,
-        })
-    }
-
-    /// The bytes of a section.
-    fn bytes(&self, s: &Shdr) -> Option<&[u8]> {
-        let start = usize::try_from(s.offset).ok()?;
-        let len = usize::try_from(s.size).ok()?;
-        self.data.get(start..start.checked_add(len)?)
-    }
-
-    fn string(table: &[u8], at: u32) -> Option<&[u8]> {
-        let rest = table.get(usize::try_from(at).ok()?..)?;
-        let head = &rest[..rest.len().min(MAX_NAME)];
-        head.iter().position(|&b| b == 0).map(|n| &head[..n])
-    }
-}
-
 impl Sections {
     fn read(img: &KsymImage<'_>) -> Result<Self, Error> {
-        const SHT_SYMTAB: u32 = 2;
-        let (d, e) = (img.data, img.endian);
-        let (shoff, at) = if img.wide {
-            (u64_e(d, 40, e)?, 58)
-        } else {
-            (u64::from(u32_e(d, 32, e)?), 46)
-        };
-        let size = usize::from(u16_e(d, at, e)?);
-        let count = usize::from(u16_e(d, at + 2, e)?);
-        let names = usize::from(u16_e(d, at + 4, e)?);
-        if shoff == 0 || count == 0 {
-            return Err(Error::Missing);
-        }
-        if size < if img.wide { 64 } else { 40 } {
-            return Err(Error::Malformed);
-        }
-        let table = usize::try_from(shoff).map_err(|_| Error::OutOfRange)?;
-        if size
-            .checked_mul(count)
-            .and_then(|n| n.checked_add(table))
-            .is_none_or(|end| end > d.len())
-        {
-            return Err(Error::OutOfRange);
-        }
-        let h = Headers {
-            data: d,
-            wide: img.wide,
-            endian: e,
-            table,
-            size,
-            count,
-        };
-        let name_table = h
-            .get(names)
-            .and_then(|s| h.bytes(&s))
-            .ok_or(Error::OutOfRange)?;
+        let sections = ElfSections::parse(img.data)?;
         let mut spans: [Option<Span>; 5] = [None; 5];
-        let mut symtab = None;
-        for i in 0..count {
-            let s = h.get(i).ok_or(Error::OutOfRange)?;
-            if s.kind == SHT_SYMTAB {
-                symtab = Some(s);
-            }
-            let Some(name) = Headers::string(name_table, s.name) else {
-                continue;
-            };
-            if let Some(n) = NAMES.iter().position(|&x| x == name) {
+        for (span, name) in spans.iter_mut().zip(NAMES) {
+            if let Some((_, s)) = sections.find(name) {
                 let size = usize::try_from(s.size).map_err(|_| Error::OutOfRange)?;
-                spans[n] = (size != 0).then_some(Span {
+                *span = (size != 0).then_some(Span {
                     vaddr: s.addr,
                     size,
                 });
             }
         }
         if spans[0].is_none() && spans[1].is_none() {
-            if let Some(symtab) = symtab {
-                spans = Self::from_symbols(&h, &symtab)?;
+            if let Some(symbols) = sections.symbols()? {
+                spans = Self::from_symbols(&symbols)?;
             }
         }
         let [ksymtab, ksymtab_gpl, kcrctab, kcrctab_gpl, kflagstab] = spans;
@@ -1050,22 +947,11 @@ impl Sections {
     }
 
     /// The spans between `__start_X` and `__stop_X` (gABI Figure 4-18 symbols).
-    fn from_symbols(h: &Headers<'_>, symtab: &Shdr) -> Result<[Option<Span>; 5], Error> {
-        let symbols = h.bytes(symtab).ok_or(Error::OutOfRange)?;
-        let link = usize::try_from(symtab.link).map_err(|_| Error::OutOfRange)?;
-        let strings = h
-            .get(link)
-            .and_then(|s| h.bytes(&s))
-            .ok_or(Error::OutOfRange)?;
-        let size = usize::try_from(symtab.entry_size).map_err(|_| Error::Malformed)?;
-        if size < if h.wide { 24 } else { 16 } {
-            return Err(Error::Malformed);
-        }
+    fn from_symbols(symbols: &SymbolTable<'_>) -> Result<[Option<Span>; 5], Error> {
         let mut start = [None; 5];
         let mut stop = [None; 5];
-        for sym in symbols.chunks_exact(size) {
-            let name = u32_e(sym, 0, h.endian)?;
-            let Some(name) = Headers::string(strings, name) else {
+        for sym in symbols.iter() {
+            let Some(name) = symbols.name_up_to(&sym, MAX_NAME) else {
                 continue;
             };
             let (slot, rest) = if let Some(rest) = name.strip_prefix(b"__start_") {
@@ -1077,11 +963,7 @@ impl Sections {
             };
             // `__start___ksymtab` is `__start_` followed by the section name.
             if let Some(n) = NAMES.iter().position(|&x| x == rest) {
-                slot[n] = Some(if h.wide {
-                    u64_e(sym, 8, h.endian)?
-                } else {
-                    u64::from(u32_e(sym, 4, h.endian)?)
-                });
+                slot[n] = Some(sym.value);
             }
         }
         let mut spans = [None; 5];

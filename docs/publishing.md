@@ -1,9 +1,10 @@
 # Publishing vmlinuxkit to crates.io
 
-Nothing here has been run. No crate is published, `publish = false` is still set in both `Cargo.toml` files, and the
-decision to publish is the owner's. This page prepares the setup so that a release is a tag push. It follows
-`vhdkit`'s and `rdpkit`'s `docs/publishing.md`. Trusted Publishing facts: <https://crates.io/docs/trusted-publishing>
-(RFC 3691 is the design); re-read it before relying on a detail.
+`vmlinuxkit` 0.1.0 and `vmlinuxkit-cli` 0.1.0 were published on 2026-12-05 (checked against the crates.io API on
+2026-12-13). Neither `Cargo.toml` sets `publish = false` any more. Publishing a further version is the owner's decision.
+This page records the setup so that a release is a tag push. It follows `vhdkit`'s and `rdpkit`'s `docs/publishing.md`.
+Trusted Publishing facts: <https://crates.io/docs/trusted-publishing> (RFC 3691 is the design); re-read it before relying
+on a detail.
 
 ## What is published
 
@@ -22,13 +23,14 @@ index. `cli/Cargo.toml` names the library as `{ path = "..", version = "0.1.0" }
   `docs/sources.md`, `docs/publishing.md` and the tool configuration. Not shipped: `AGENTS.md`, `CONTRIBUTING.md`,
   the unverified `docs/facts-*.md`, `.github`. No kernel, initrd, UKI or capture ships: the tests build their images
   in code, and the real-kernel check reads a path from an environment variable.
-- `vmlinuxkit-cli`: `cargo package --list` is clean. `cargo package` itself **cannot verify yet**: it resolves
-  `vmlinuxkit` from the crates.io index and the library is not published. It verifies after 0.1.0 of the library is
-  on crates.io.
+- `vmlinuxkit-cli`: `cargo package --list` is clean. Before the library was on crates.io, `cargo package` could not
+  verify it, because it resolves `vmlinuxkit` from the index.
 
-`cargo publish --dry-run` is refused for a crate with `publish = false`; a real publish is the owner's act.
+A real publish is the owner's act.
 
 ## One-time setup, in order
+
+Steps 1 to 3 are done for 0.1.0. Whether steps 4 to 6 are done is not recorded in this repository.
 
 1. Check the names are free: `https://crates.io/api/v1/crates/vmlinuxkit` and `.../vmlinuxkit-cli` answer 404 when free.
 2. Remove `publish = false` from both packages only when the owner says to publish.
@@ -41,7 +43,7 @@ index. `cli/Cargo.toml` names the library as `{ path = "..", version = "0.1.0" }
 
 ## A release
 
-Bump `version` in both `Cargo.toml` files to the same value, commit, tag `v<version>` and push the tag. The workflow
+Bump `version` in both `Cargo.toml` files (and the library version `cli/Cargo.toml` asks for) to the same value, commit, tag `v<version>` and push the tag. The workflow
 checks the tag against both versions, runs the checks of `ci`, waits for the `release` approval, then publishes the
 library, waits for the index and publishes the command. A published version cannot be deleted, only yanked.
 

@@ -1,6 +1,6 @@
 use crate::Error;
 use crate::bytes::{slice, u8_at, u16_le, u32_le, u64_le};
-use crate::payload::{Payload, sniff_payload};
+use crate::payload::{Compression, Payload, PayloadFormat, SIZE_TRAILER, sniff_payload};
 
 #[allow(clippy::struct_excessive_bools)] // one bool per documented flag bit
 /// The decoded `loadflags` byte (offset 0x211).
@@ -222,7 +222,9 @@ impl<'a> X86Setup<'a> {
 
     /// Locates the payload (protocol 2.08 and later, non-zero offset) and names its format.
     ///
-    /// The payload starts `payload_offset` bytes after the protected-mode code.
+    /// The payload starts `payload_offset` bytes after the protected-mode code. For every compression but gzip the
+    /// kernel build appends the uncompressed size as four bytes, which `payload_length` counts; the returned range
+    /// is the stream alone and [`Payload::size_trailer`] reads the size.
     ///
     /// # Errors
     ///
@@ -241,10 +243,19 @@ impl<'a> X86Setup<'a> {
             .checked_add(off)
             .ok_or(Error::OutOfRange)?;
         let bytes = slice(d, offset, length).map_err(|_| Error::OutOfRange)?;
+        let format = sniff_payload(bytes);
+        // `bzip2_with_size`, `lzma_with_size`, `xzkern_with_size`, `lzo_with_size`, `lz4_with_size` and
+        // `zstd22_with_size` in `arch/x86/boot/compressed/Makefile` (v6.12); gzip ends in its own size.
+        let length = match format {
+            PayloadFormat::Compressed(c) if c != Compression::Gzip && length > SIZE_TRAILER => {
+                length - SIZE_TRAILER
+            }
+            _ => length,
+        };
         Ok(Some(Payload {
             offset,
             length,
-            format: sniff_payload(bytes),
+            format,
         }))
     }
 }

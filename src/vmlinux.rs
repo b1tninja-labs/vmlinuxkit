@@ -17,6 +17,13 @@ pub const PT_NOTE: u32 = 4;
 /// `p_flags` bit for an executable segment.
 const PF_X: u32 = 1;
 
+/// The most notes [`Vmlinux::notes`] yields, errors included. A kernel writes a few dozen.
+pub const MAX_NOTES: usize = 1024;
+/// The longest note name, without its NUL, that is returned.
+pub const MAX_NOTE_NAME: usize = 255;
+/// The most `PT_NOTE` segments with bytes of their own that are read.
+pub const MAX_NOTE_SEGMENTS: usize = 16;
+
 const PHDR32: usize = 32;
 const PHDR64: usize = 56;
 /// An ELF note header: `namesz`, `descsz` and `type`, three 4-byte words in both classes (`include/uapi/linux/elf.h`).
@@ -204,7 +211,12 @@ impl<'a> Vmlinux<'a> {
     }
 
     /// The notes of every `PT_NOTE` segment, in file order. A segment whose bytes are outside the image, or a note
-    /// that overruns its segment, yields one `Err` and the reader goes on with the next segment.
+    /// that overruns its segment, yields one `Err` and the reader goes on with the next segment; a note whose name
+    /// is longer than [`MAX_NOTE_NAME`] yields `Err(Error::Limit)` and the reader goes on with the next note.
+    ///
+    /// Many program headers can name the same bytes, so a range that overlaps one already read is not read again
+    /// and at most [`MAX_NOTE_SEGMENTS`] segments and [`MAX_NOTES`] items are yielded. [`Notes::truncated`] says
+    /// whether anything was left out.
     #[must_use]
     pub fn notes(&self) -> Notes<'a> {
         Notes {
@@ -212,6 +224,10 @@ impl<'a> Vmlinux<'a> {
             next_segment: 0,
             rest: &[],
             align: 4,
+            read: [(0, 0); MAX_NOTE_SEGMENTS],
+            read_count: 0,
+            items: 0,
+            truncated: false,
         }
     }
 }
@@ -223,42 +239,93 @@ pub struct Notes<'a> {
     next_segment: u16,
     rest: &'a [u8],
     align: u64,
+    /// The file ranges of the segments read so far, as (start, end).
+    read: [(u64, u64); MAX_NOTE_SEGMENTS],
+    read_count: usize,
+    items: usize,
+    truncated: bool,
+}
+
+impl Notes<'_> {
+    /// True when notes were left out: a segment that overlaps one already read, more than [`MAX_NOTE_SEGMENTS`]
+    /// segments, or more than [`MAX_NOTES`] notes. Meaningful once the iterator has returned `None`.
+    #[must_use]
+    pub const fn truncated(&self) -> bool {
+        self.truncated
+    }
 }
 
 impl<'a> Iterator for Notes<'a> {
     type Item = Result<Note<'a>, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if self.items >= MAX_NOTES {
+            if !self.rest.is_empty() || self.more_segments() {
+                self.truncated = true;
+            }
+            return None;
+        }
         while self.rest.is_empty() {
-            let seg = loop {
-                let s = self.vm.segment(self.next_segment)?;
-                self.next_segment += 1;
-                if s.kind == PT_NOTE {
-                    break s;
-                }
-            };
+            let seg = self.next_note_segment()?;
             match seg.data(self.vm.data) {
                 Ok(bytes) => {
+                    if !bytes.is_empty() && !self.claim(seg.offset, seg.filesz) {
+                        self.truncated = true;
+                        continue;
+                    }
                     // Linux writes notes with 4-byte alignment (`.balign 4`, `aligned(sizeof(Elf_Word))`); the
                     // gABI text asks for 8 in a 64-bit file. A segment that says `p_align` 8 is read with 8.
                     self.align = if seg.align == 8 { 8 } else { 4 };
                     self.rest = bytes;
                 }
-                Err(e) => return Some(Err(e)),
+                Err(e) => {
+                    self.items += 1;
+                    return Some(Err(e));
+                }
             }
         }
-        let item = self.take_note();
-        if item.is_err() {
-            self.rest = &[];
-        }
-        Some(item)
+        self.items += 1;
+        Some(self.take_note())
     }
 }
 
 impl<'a> Notes<'a> {
+    fn next_note_segment(&mut self) -> Option<Segment> {
+        loop {
+            let s = self.vm.segment(self.next_segment)?;
+            self.next_segment += 1;
+            if s.kind == PT_NOTE {
+                return Some(s);
+            }
+        }
+    }
+
+    /// True when a later `PT_NOTE` segment has bytes.
+    fn more_segments(&self) -> bool {
+        let mut rest = self.clone();
+        core::iter::from_fn(|| rest.next_note_segment()).any(|s| s.filesz != 0)
+    }
+
+    /// Records the range of a segment that is about to be read; false when it overlaps one already read or there is
+    /// no room to remember it. The caller has checked that the range is inside the image.
+    fn claim(&mut self, start: u64, len: u64) -> bool {
+        let end = start.saturating_add(len);
+        let used = self.read.get(..self.read_count).unwrap_or(&[]);
+        if used.iter().any(|&(s, e)| start < e && s < end) {
+            return false;
+        }
+        let Some(slot) = self.read.get_mut(self.read_count) else {
+            return false;
+        };
+        *slot = (start, end);
+        self.read_count += 1;
+        true
+    }
+
+    /// Reads one note and moves past it. A note that overruns the segment ends the segment.
     fn take_note(&mut self) -> Result<Note<'a>, Error> {
         let e = self.vm.header.endian;
-        let r = self.rest;
+        let r = core::mem::take(&mut self.rest);
         let namesz = u64::from(u32_e(r, 0, e)?);
         let descsz = u64::from(u32_e(r, 4, e)?);
         let kind = u32_e(r, 8, e)?;
@@ -276,8 +343,12 @@ impl<'a> Notes<'a> {
         let desc = r.get(to(desc_at)?..to(end)?).ok_or(Error::OutOfRange)?;
         // The last note may stop short of its padding.
         self.rest = r.get(to(up(end))?..).unwrap_or(&[]);
+        let name = name_raw.strip_suffix(&[0]).unwrap_or(name_raw);
+        if name.len() > MAX_NOTE_NAME {
+            return Err(Error::Limit);
+        }
         Ok(Note {
-            name: name_raw.strip_suffix(&[0]).unwrap_or(name_raw),
+            name,
             kind,
             desc,
             endian: e,

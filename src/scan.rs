@@ -3,17 +3,26 @@
 //! (`docs/facts-kallsyms.md` section 5) and report every offset with the evidence behind it.
 //!
 //! A hit is a candidate, never a finding: a signature of three to six bytes occurs by chance in any
-//! large file. The evidence says how much was checked (the signature length, and for gzip and
-//! Zstandard whether the header after it parses); the only proof is that the caller's decompressor
-//! inflates the range to a kernel (`Payload::decompress_validated`). The scan reads each byte of the
-//! image once per signature and stops after [`MAX_CANDIDATES`] hits (or the cap given).
+//! large file. The evidence says how much was checked (the signature length, and whether the header
+//! after it parses, where the crate reads one); the only proof is that the caller's decompressor
+//! inflates the range to a kernel (`Payload::decompress_validated`). The work is bounded by the image
+//! and the cap: the scan looks at each position once, stops after [`MAX_CANDIDATES`] hits (or the cap
+//! given), and each header check reads a bounded number of bytes (at most [`HEADER_WINDOW`] for gzip,
+//! whose file name and comment have no length limit).
 
+use crate::Error;
 use crate::gzip::GzipHeader;
+use crate::lz4::Lz4LegacyBlocks;
+use crate::lzma::LzmaHeader;
 use crate::payload::Compression;
+use crate::xz::XzStreamHeader;
 use crate::zstd::ZstdFrameHeader;
 
 /// The most candidates reported unless a smaller cap is asked for.
 pub const MAX_CANDIDATES: usize = 4096;
+
+/// The most bytes of a candidate the gzip header check reads.
+const HEADER_WINDOW: usize = 4096;
 
 /// The signatures searched for, and nothing else.
 const SIGNATURES: [(&[u8], Compression); 7] = [
@@ -36,8 +45,10 @@ pub struct Candidate {
     /// How many bytes of signature matched.
     pub signature_len: usize,
     /// Whether the format's own header, read at this offset, parses: `Some` for gzip (RFC 1952 header
-    /// with no reserved flag) and Zstandard (RFC 8878 frame header), `None` where the crate reads no
-    /// header (xz, lzma, bzip2, lzo, lz4).
+    /// with no reserved flag), Zstandard (RFC 8878 frame header), xz (Stream Header with its CRC-32), LZ4
+    /// legacy (a first block that fits in the image) and `.lzma`, which has no magic number, so there it says
+    /// no more than that the 13 header bytes are present. `None` where the crate reads no header (bzip2,
+    /// lzo), and for a gzip header that does not end within the bytes read.
     pub header_ok: Option<bool>,
 }
 
@@ -88,11 +99,7 @@ impl<'a> PayloadScan<'a> {
             let rest = &self.d[at..];
             for &(sig, format) in &SIGNATURES {
                 if rest.starts_with(sig) {
-                    let header_ok = match format {
-                        Compression::Gzip => Some(GzipHeader::parse(rest).is_ok()),
-                        Compression::Zstd => Some(ZstdFrameHeader::parse(rest).is_ok()),
-                        _ => None,
-                    };
+                    let header_ok = header_ok(format, rest);
                     return Some(Candidate {
                         offset: at,
                         format,
@@ -103,6 +110,28 @@ impl<'a> PayloadScan<'a> {
             }
         }
         None
+    }
+}
+
+/// The header check behind [`Candidate::header_ok`], reading a bounded number of bytes of `rest`.
+fn header_ok(format: Compression, rest: &[u8]) -> Option<bool> {
+    match format {
+        Compression::Gzip => {
+            let window = rest.get(..HEADER_WINDOW).unwrap_or(rest);
+            match GzipHeader::parse(window) {
+                // The header may end beyond the window: not decided.
+                Err(Error::Truncated) if window.len() < rest.len() => None,
+                r => Some(r.is_ok()),
+            }
+        }
+        Compression::Zstd => Some(ZstdFrameHeader::parse(rest).is_ok()),
+        Compression::Xz => Some(XzStreamHeader::parse(rest).is_ok()),
+        Compression::Lzma => Some(LzmaHeader::parse(rest).is_ok()),
+        Compression::Lz4 => Some(
+            Lz4LegacyBlocks::parse(rest)
+                .is_ok_and(|mut blocks| matches!(blocks.next(), Some(Ok(_)))),
+        ),
+        _ => None,
     }
 }
 
