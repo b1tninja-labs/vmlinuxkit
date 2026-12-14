@@ -12,6 +12,7 @@ mod fdt;
 mod fit;
 mod gzip;
 mod ident;
+mod kallsyms;
 mod kernel_info;
 mod loader;
 mod meta;
@@ -42,6 +43,10 @@ pub use fdt::{
 pub use fit::{Configuration, Configurations, Fit, FitImage, Hash, Hashes, ImageData, Images};
 pub use gzip::{GzipHeader, GzipMember, GzipTrailer};
 pub use ident::{Arch, Kind, Report, identify};
+pub use kallsyms::{
+    AddressEncoding, Evidence, Kallsyms, KallsymsError, Layout, MAX_SYMBOLS, Mapping, Name,
+    SeqsCheck, Symbol, TableOffsets,
+};
 pub use kernel_info::KernelInfo;
 pub use loader::BootLoader;
 pub use meta::{Banner, Banners, MAX_BANNER, Preempt, find_banner, find_banners};
