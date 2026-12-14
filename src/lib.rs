@@ -13,6 +13,7 @@ mod fit;
 mod gzip;
 mod ident;
 mod kernel_info;
+mod ksymtab;
 mod loader;
 mod meta;
 mod payload;
@@ -43,6 +44,10 @@ pub use fit::{Configuration, Configurations, Fit, FitImage, Hash, Hashes, ImageD
 pub use gzip::{GzipHeader, GzipMember, GzipTrailer};
 pub use ident::{Arch, Kind, Report, identify};
 pub use kernel_info::KernelInfo;
+pub use ksymtab::{
+    CrcState, EntryLayout, Export, KsymImage, Ksymtab, MAX_EXPORTS, MIN_RUN, Method, StringRun,
+    StringRuns, Table, find_ksym_strings,
+};
 pub use loader::BootLoader;
 pub use meta::{Banner, Banners, MAX_BANNER, Preempt, find_banner, find_banners};
 pub use payload::{Compression, Payload, PayloadFormat, sniff_payload, sniff_wrapper};
