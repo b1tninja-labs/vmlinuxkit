@@ -364,17 +364,16 @@ impl<'a> Search<'_, 'a> {
             };
             loop {
                 budget.spend(1)?;
-                if let Some(count) = read_uint(d, p, self.e, width)
-                    && (lo_count..=hi_count).contains(&count)
-                    && count <= u64::from(MAX_SYMBOLS)
-                {
-                    let Ok(count) = u32::try_from(count) else {
-                        break;
-                    };
-                    if let Some(k) =
-                        self.records(p, at, width, markers, count, adjacent, budget, error)?
-                    {
-                        return Ok(Some(k));
+                if let Some(count) = read_uint(d, p, self.e, width) {
+                    if (lo_count..=hi_count).contains(&count) && count <= u64::from(MAX_SYMBOLS) {
+                        let Ok(count) = u32::try_from(count) else {
+                            break;
+                        };
+                        if let Some(k) =
+                            self.records(p, at, width, markers, count, adjacent, budget, error)?
+                        {
+                            return Ok(Some(k));
+                        }
                     }
                 }
                 if p < 4 || p - 4 + w < names_min {
@@ -643,11 +642,10 @@ impl<'a> Search<'_, 'a> {
             }
             tried = last;
             // relative_base and the offsets before it.
-            if zeros(d, last + p, end)
-                && let Some(base) = read_uint(d, last, self.e, pointer)
-                && let Some(at) = last.checked_sub(align_up(4 * n, a))
-                && zeros(d, at + 4 * n, last)
-            {
+            let relative = read_uint(d, last, self.e, pointer)
+                .zip(last.checked_sub(align_up(4 * n, a)))
+                .filter(|&(_, at)| zeros(d, last + p, end) && zeros(d, at + 4 * n, last));
+            if let Some((base, at)) = relative {
                 for percpu in [false, true] {
                     let encoding = if percpu {
                         AddressEncoding::BaseRelativePercpu
@@ -672,9 +670,11 @@ impl<'a> Search<'_, 'a> {
                 }
             }
             // Pointer-width addresses.
-            if let Some(at) = end.checked_sub(align_up(p * n, a)).map(|x| x / a * a)
-                && zeros(d, at + p * n, end)
-            {
+            let absolute = end
+                .checked_sub(align_up(p * n, a))
+                .map(|x| x / a * a)
+                .filter(|&at| zeros(d, at + p * n, end));
+            if let Some(at) = absolute {
                 self.consider(
                     core,
                     Hypothesis {

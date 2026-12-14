@@ -225,7 +225,7 @@ impl Out {
         at
     }
     fn align(&mut self, n: usize) {
-        while !self.b.len().is_multiple_of(n) {
+        while self.b.len() % n != 0 {
             self.b.push(0);
         }
     }
