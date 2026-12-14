@@ -197,7 +197,8 @@ The SORT is why `find_exported_symbol_in_section` can use `bsearch` with `strcmp
 v6.12; `bsearch` also present in kernel/module.c v4.5, v4.19, v5.10; SORT already in v4.5 lds).
 Older tags (v5.10 lds) additionally have `__ksymtab_unused`, `_unused_gpl`, `_gpl_future` and matching kcrctabs
 (removed by v5.12: `unused` absent from export.h at v5.12-v6.5; `EXPORT_UNUSED_SYMBOL` family and gpl_future gone).
-v6.12 has only the four tables (normal, gpl).
+v6.12 has only the four tables (normal, gpl). From v7.1 there are no `_gpl` tables: the order is `__ksymtab`, `__kcrctab`,
+`__kflagstab` (one byte per symbol, bit 0 `KSYM_FLAG_GPL_ONLY`), `__ksymtab_strings` (`docs/sources.md`, "ksymtab re-verified").
 `struct module` (include/linux/module.h) mirrors this: `syms`, `crcs` (s32*), `num_syms`, `gpl_syms`, `gpl_crcs`,
 `num_gpl_syms`. `kcrctab` is indexed in parallel with ksymtab (same index).
 
@@ -206,8 +207,9 @@ v6.12 has only the four tables (normal, gpl).
 - kcrctab element = 4 bytes (`s32`, `.balign 4`), one per ksymtab entry, same order. Only present if MODVERSIONS.
 - <= v6.4: element is `.long __crc_<sym>` where `__crc_<sym>` is an absolute symbol (value = CRC) defined to the
   linker by genksyms output (weak). With CONFIG_MODULE_REL_CRCS (selected by powerpc when MODVERSIONS; kbuild
-  infra 56067812d5b0, v4.10) element is `.long __crc_<sym> - .`, i.e. place-relative pointing at a place that
+  infra 56067812d5b0, v4.10, to v5.18) element is `.long __crc_<sym> - .`, i.e. place-relative pointing at a place that
   holds the value. x86/arm64 do not use REL_CRCS (no select found in their Kconfig at v5.4/v5.10/v6.4).
+- v5.19+: the word is a literal written from C (`export-internal.h`), and powerpc's relative form is gone.
 - v6.5+: `SYMBOL_CRC(sym, 0xXXXXXXXX, sec)` emitted by modpost (scripts/mod/modpost.c v6.12 line ~1815) puts the
   CRC literal directly into `___kcrctab[_gpl]+sym` as `.long`. So kcrctab holds the CRC value itself.
 - Module load compares the stored CRC against the importing module's `__versions` entry (`check_version`).
@@ -221,7 +223,9 @@ v6.12 has only the four tables (normal, gpl).
 | PREL32 (value_offset, name_offset), x86 + arm64 | v4.19 |
 | namespace field added (EXPORT_SYMBOL_NS), 12-byte prel32 entries | v5.4 |
 | unused/gpl_future symbol tables dropped (not pinned further) | <= v5.12 |
-| ksymtab emitted by modpost via export-internal.h; `.export_symbol` marker section; `kernel_symbol` moved to kernel/module/internal.h; CRC as literal | v6.5 |
+| ksymtab emitted by modpost via export-internal.h; `.export_symbol` marker section; `kernel_symbol` moved to kernel/module/internal.h | v6.5 |
+| CRC written as a literal from C; powerpc relative CRCs dropped | v5.19 |
+| `__ksymtab_gpl` replaced by `__kflagstab` | v7.1 |
 
 ### 2.6 Validation heuristics
 
