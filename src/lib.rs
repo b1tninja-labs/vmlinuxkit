@@ -14,6 +14,7 @@ mod fit;
 mod gzip;
 mod ident;
 mod ikconfig;
+mod kallsyms;
 mod kernel_info;
 mod ksymtab;
 mod loader;
@@ -56,6 +57,10 @@ pub use ident::{Arch, Kind, Report, identify};
 pub use ikconfig::{
     ConfigHeading, IkConfig, IkConfigError, MAX_IKCONFIG, MAX_XZ_STREAM, XzStream, XzStreams,
     config_heading, find_ikconfig, find_xz_streams,
+};
+pub use kallsyms::{
+    AddressEncoding, Evidence, Kallsyms, KallsymsError, Layout, MAX_SYMBOLS, Mapping, Name,
+    SeqsCheck, Symbol, TableOffsets,
 };
 pub use kernel_info::KernelInfo;
 pub use ksymtab::{

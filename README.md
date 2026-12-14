@@ -16,9 +16,13 @@ Status: **0.1, first slice** (not published; `publish = false`). Recognised toda
 | bare PE/EFI image | machine and PE header offset |
 | `Image.gz`-style compressed wrapper | the compression format |
 
-The roadmap (`ROADMAP.md`) lists what is not built: kallsyms recovery from stripped images, rebuilding an ELF with
-symbols, RISC-V, `uImage`, FIT and unified kernel images. The exported symbol tables are read by `Ksymtab`, from section
-names or by a search of a stripped image; a searched result is evidence, not a parsed field.
+The library also searches a stripped `vmlinux` or raw image for its `kallsyms` tables (`Kallsyms::find`) and reports
+what it saw (`Kallsyms::evidence`): it is a search, not a parse, and only the v7.0 layout has been checked against a
+`System.map`. The exported symbol tables are read by `Ksymtab`, from section names or by a search of a stripped image; a
+searched result is evidence, not a parsed field.
+
+The roadmap (`ROADMAP.md`) lists what is not built: rebuilding an ELF with symbols, RISC-V, `uImage`, FIT and unified
+kernel images.
 
 ## Use
 

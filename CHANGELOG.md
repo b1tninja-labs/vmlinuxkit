@@ -19,6 +19,11 @@
   base, segments, notes and banner.
 - M5 slice (2026-12-13): `Ksymtab` reads `__ksymtab` (and `_gpl`, `__kcrctab`, `__kflagstab`) by section name or by a
   search of the loaded bytes, and `find_ksym_strings` lists candidate string tables.
+
+- M4 kallsyms (2026-12-13): `Kallsyms::find` / `find_with_base` recover the symbol table from a stripped `vmlinux` or
+  raw image (every layout from before v4.6 to v7.x, both byte orders, 32 and 64-bit) and report the evidence; symbols
+  are decoded lazily with no allocation. Checked against `System.map` on a 7.3 x86-64 kernel; older layouts on synthetic
+  images only, and their rows stay open.
 - Nothing is published; `publish = false`.
 - M6: `find_uts_name` (`init_uts_ns`), `find_ikconfig` with `IkConfig::text`, `find_xz_streams` (kheaders candidates)
   and `version_agreement`.
