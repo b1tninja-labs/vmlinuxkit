@@ -264,6 +264,19 @@ fn x86_hostile() {
     let mut ptr = Bz::default().build();
     ptr[0x20e..0x210].copy_from_slice(&u16::MAX.to_le_bytes());
     assert_eq!(parse(&ptr).version_string, None);
+
+    // The scan for the terminator stops after 512 bytes, however much of the image follows.
+    for (len, found) in [(511usize, true), (512, false)] {
+        let long = vec![b'v'; len];
+        let mut img = Bz {
+            version_ptr: 0x400,
+            ..Bz::default()
+        }
+        .build();
+        common::put(&mut img, 0x600, &long);
+        img[0x600 + len] = 0;
+        assert_eq!(parse(&img).version_string.is_some(), found, "{len}");
+    }
 }
 
 #[test]
