@@ -14,6 +14,7 @@ mod gzip;
 mod ident;
 mod kernel_info;
 mod loader;
+mod loongarch;
 mod meta;
 mod payload;
 mod pe;
@@ -27,6 +28,7 @@ mod validate;
 mod vmlinux;
 mod x86;
 mod x86_efi;
+mod zboot;
 mod zstd;
 
 pub use arm::{AppendedDtb, ArmEra, ArmZImage, arm_inflated_size};
@@ -48,6 +50,7 @@ pub use gzip::{GzipHeader, GzipMember, GzipTrailer};
 pub use ident::{Arch, Kind, Report, identify};
 pub use kernel_info::KernelInfo;
 pub use loader::BootLoader;
+pub use loongarch::LoongArchHeader;
 pub use meta::{Banner, Banners, MAX_BANNER, Preempt, find_banner, find_banners};
 pub use payload::{Compression, Payload, PayloadFormat, sniff_payload, sniff_wrapper};
 pub use pe::PeHeader;
@@ -70,6 +73,7 @@ pub use validate::{ImageClass, ValidateError, Validated, validate_payload};
 pub use vmlinux::{KnownNote, LinkBase, Note, Notes, PT_LOAD, PT_NOTE, Segment, Vmlinux};
 pub use x86::{LoadFlags, X86Setup, XLoadFlags};
 pub use x86_efi::EfiHandover;
+pub use zboot::ZbootHeader;
 pub use zstd::{ZSTD_MAGIC, ZstdFrameHeader};
 
 /// The name of this crate, as Cargo knows it.

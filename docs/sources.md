@@ -396,10 +396,27 @@ copied): `fit_image_check_hash` compares the digest's length and bytes with the 
 property is four big-endian bytes. SHA-1 and SHA-256 (FIPS 180-4) are not implemented here; the caller supplies them. The
 `uboot-ignore` property of a hash node is not interpreted.
 
+## zboot and LoongArch headers (2026-12-13)
+
+Kernel files of `torvalds/linux` (curl, read to understand, nothing copied).
+
+- **EFI zboot** (`drivers/firmware/efi/libstub/zboot-header.S` at **v6.1**, **v6.6**, **v6.12**, **v6.18** and master):
+  `MZ_MAGIC` as a `.long`, `"zimg"` at 4, payload offset at 8, payload size at 0xC (`gzdata_size - ZBOOT_SIZE_LEN`), two
+  reserved words, the NUL-terminated compression type at 0x18, `LINUX_PE_MAGIC` at 0x38 (from v6.6; v6.1 has only
+  padding there) and the PE header offset at 0x3C. `Makefile.zboot` (v6.12): the types are `gzip`, `lz4`, `lzma`,
+  `lzo`, `xzkern`, `zstd22`; every format but gzip has the uncompressed size appended as a `le32` that the size field
+  leaves out; `zboot.c` (v6.12) reads the allocation size from the last four bytes of the data.
+- **`LINUX_PE_MAGIC`** is 0x818223cd (`include/linux/pe.h`, v6.12), "at offset 0x38 into the MS-DOS header".
+- **LoongArch** (`arch/loongarch/kernel/head.S` at **v6.6**, **v6.12**, **v6.18** and master, with
+  `Documentation/arch/loongarch/booting.rst` v6.12): `MZ` at 0, entry at 8, size at 0x10, load offset at 0x18,
+  `LINUX_PE_MAGIC` at 0x38, PE header offset at 0x3C. **The conflict recorded above is settled**: the
+  `struct loongarch_image_header` of `asm/image.h` on master (copyright 2025) does not contradict the document; its
+  `padding_2[7]` simply spans 0x20 to 0x3B and so covers the magic.
+
 ## Not read yet
 
-- LoongArch header at a pinned tag; ARM `head.S` zImage magic; arm 32-bit `head.S` (rate limited); legacy uImage multi-file
-  layout; FitSpec chapter 5; zboot header; IKHEADERS detail; build-id note generation (`ld --build-id`); the Xen note types other than 18 and 19; the `Linux` note of type 0x101; 32-bit x86 relocations;
+- Legacy uImage multi-file
+  layout (read later in U-Boot `image.h`, not built); FitSpec chapter 5; IKHEADERS detail; build-id note generation (`ld --build-id`); the Xen note types other than 18 and 19; the `Linux` note of type 0x101; 32-bit x86 relocations;
   architectures other than x86, arm, arm64, RISC-V and LoongArch.
 - The `PE`/`COFF` text of `pe-format.json` for `.linux` and the other UKI sections (the stub's own `.setup`, `.compat`
   and `.sbat` are read, see above).

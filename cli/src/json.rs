@@ -44,6 +44,7 @@ fn kind(k: Kind) -> String {
         Kind::Arm64Image => "arm64-image".into(),
         Kind::RiscvImage => "riscv-image".into(),
         Kind::ArmZImage => "arm-zimage".into(),
+        Kind::Zboot => "efi-zboot".into(),
         Kind::Fdt => "fdt".into(),
         Kind::Fit => "fit".into(),
         Kind::UImage => "uimage".into(),
@@ -273,7 +274,7 @@ fn banner_block(o: &mut String, b: &vmlinuxkit::Banner<'_>) {
     o.push('}');
 }
 
-/// The blocks that appear only when the image has them: riscv, `arm_zimage`, fdt, uimage, vmlinux and banner.
+/// The blocks that appear only when the image has them: riscv, `arm_zimage`, zboot, fdt, uimage, vmlinux and banner.
 fn optional(o: &mut String, r: &Report<'_>, data: &[u8], extra: &Extra<'_>) {
     if let Some(h) = &r.riscv {
         let _ = write!(
@@ -316,6 +317,18 @@ fn optional(o: &mut String, r: &Report<'_>, data: &[u8], extra: &Extra<'_>) {
                 o.push('}');
             }
         }
+    }
+    if let Some(h) = &r.zboot {
+        o.push_str(",\"zboot\":{\"compression\":");
+        bytes(o, h.compression_name);
+        let size = h
+            .uncompressed_size(data)
+            .map_or_else(|_| "null".to_string(), |v| v.to_string());
+        let _ = write!(
+            o,
+            ",\"payload_offset\":{},\"payload_size\":{},\"uncompressed_size\":{size}}}",
+            h.payload_offset, h.payload_size
+        );
     }
     if let Some(h) = &r.fdt {
         let _ = write!(

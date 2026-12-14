@@ -10,6 +10,7 @@ fn describe(r: &Report<'_>) -> String {
         Kind::Arm64Image => "arm64 Linux kernel Image".to_string(),
         Kind::RiscvImage => "RISC-V Linux kernel Image".to_string(),
         Kind::ArmZImage => "ARM Linux kernel boot image (zImage)".to_string(),
+        Kind::Zboot => "EFI zboot compressed Linux kernel".to_string(),
         Kind::Fdt => "flattened devicetree blob".to_string(),
         Kind::Fit => "flattened image tree (FIT)".to_string(),
         Kind::UImage => "U-Boot legacy uImage".to_string(),
@@ -98,6 +99,15 @@ fn more(o: &mut String, r: &Report<'_>, data: &[u8], extra: &Extra<'_>) {
                 t.offset, t.length
             );
         }
+    }
+    if let Some(h) = &r.zboot {
+        let _ = writeln!(
+            o,
+            "  zboot: {} kernel, {} bytes at {:#x}",
+            String::from_utf8_lossy(h.compression_name),
+            h.payload_size,
+            h.payload_offset
+        );
     }
     if let Some(h) = &r.fdt {
         let _ = writeln!(

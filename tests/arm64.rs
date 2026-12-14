@@ -871,8 +871,29 @@ fn arm64_pe() {
 }
 
 #[test]
-#[ignore = "loongarch.header: not built (M7); blocked on a source (docs/sources.md)"]
-fn loongarch_header() {}
+fn loongarch_header() {
+    // `head.S` (v6.12): "MZ" and a zero word, entry, size, load offset, `LINUX_PE_MAGIC` at 0x38, PE at 0x3C.
+    let mut b = vec![0u8; 0x40];
+    put(&mut b, 0, b"MZ");
+    put(&mut b, 8, &0x0000_0000_0145_1000u64.to_le_bytes());
+    put(&mut b, 0x10, &0x0000_0001_0203_0405u64.to_le_bytes());
+    put(&mut b, 0x18, &0x0000_0000_0020_0000u64.to_le_bytes());
+    put(&mut b, 0x38, &[0xcd, 0x23, 0x82, 0x81]);
+    put(&mut b, 0x3c, &0x40u32.to_le_bytes());
+    let h = vmlinuxkit::LoongArchHeader::parse(&b).unwrap();
+    assert_eq!(
+        (h.kernel_entry, h.image_size, h.load_offset, h.pe_offset),
+        (0x145_1000, 0x1_0203_0405, 0x20_0000, 0x40)
+    );
+    let parse = vmlinuxkit::LoongArchHeader::parse;
+    assert_eq!(parse(&b[..0x3f]), Err(Error::Truncated));
+    for (at, value) in [(0usize, b'N'), (4, b'z'), (0x38, 0)] {
+        let mut bad = b.clone();
+        bad[at] = value;
+        assert_eq!(parse(&bad), Err(Error::BadMagic), "{at}");
+    }
+    assert_eq!(parse(&arm64(0, 1, 0, 0)), Err(Error::BadMagic));
+}
 
 #[test]
 fn arm_zimage_header() {

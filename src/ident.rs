@@ -5,13 +5,14 @@ use crate::bytes::Endian;
 use crate::elf::ElfHeader;
 use crate::fdt::{Fdt, FdtHeader};
 use crate::fit::Fit;
-use crate::payload::{Compression, Payload, sniff_wrapper};
+use crate::payload::{Compression, Payload, PayloadFormat, sniff_payload, sniff_wrapper};
 use crate::pe::PeHeader;
 use crate::pe_image::PeImage;
 use crate::riscv::RiscvHeader;
 use crate::uimage::UImageHeader;
 use crate::uki::Uki;
 use crate::x86::X86Setup;
+use crate::zboot::ZbootHeader;
 
 /// What kind of kernel image a byte slice is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +26,8 @@ pub enum Kind {
     RiscvImage,
     /// A 32-bit ARM `zImage`, with or without an EFI stub.
     ArmZImage,
+    /// An EFI zboot image: an EFI application that carries a compressed kernel.
+    Zboot,
     /// A flattened devicetree blob that is not a FIT.
     Fdt,
     /// A flattened image tree: a devicetree with `/images` and `/configurations`.
@@ -86,10 +89,12 @@ pub struct Report<'a> {
     pub elf: Option<ElfHeader>,
     /// The PE header, when the image carries an EFI stub or is a PE image.
     pub efi_stub: Option<PeHeader>,
-    /// The located compressed payload (x86).
+    /// The located compressed payload (x86 and zboot).
     pub payload: Option<Payload>,
     /// The legacy U-Boot image header.
     pub uimage: Option<UImageHeader>,
+    /// The EFI zboot header.
+    pub zboot: Option<ZbootHeader<'a>>,
     /// The first error met while reading a header whose signature matched, if any. The report holds
     /// everything read before it.
     pub issue: Option<Error>,
@@ -111,6 +116,7 @@ impl Report<'_> {
             efi_stub: None,
             payload: None,
             uimage: None,
+            zboot: None,
             issue: None,
         }
     }
@@ -158,6 +164,9 @@ pub fn identify(d: &[u8]) -> Report<'_> {
     }
     if let Ok(h) = RiscvHeader::parse(d) {
         return riscv_report(h, pe);
+    }
+    if ZbootHeader::is_present(d) {
+        return zboot_report(d, pe);
     }
     if d.starts_with(b"\x7fELF") {
         return elf_report(d);
@@ -232,6 +241,33 @@ fn arm64_report(h: Arm64Header, pe: Option<PeHeader>) -> Report<'static> {
         Endian::Little
     });
     r.arm64 = Some(h);
+    r
+}
+
+fn zboot_report(d: &[u8], pe: Option<PeHeader>) -> Report<'_> {
+    let mut r = Report::empty(Kind::Zboot);
+    match pe {
+        Some(p) => apply_pe(&mut r, p),
+        None => r.issue = PeHeader::parse(d).err(),
+    }
+    match ZbootHeader::parse(d) {
+        Ok(h) => {
+            match h.payload(d) {
+                Ok(bytes) => {
+                    r.payload = Some(Payload {
+                        offset: usize::try_from(h.payload_offset).unwrap_or(usize::MAX),
+                        length: bytes.len(),
+                        format: h
+                            .compression()
+                            .map_or_else(|| sniff_payload(bytes), PayloadFormat::Compressed),
+                    });
+                }
+                Err(e) => r.issue = Some(e),
+            }
+            r.zboot = Some(h);
+        }
+        Err(e) => r.issue = Some(e),
+    }
     r
 }
 
