@@ -94,7 +94,10 @@ pub use uki::{
 };
 pub use uts::{UTS_FIELD, UTS_NAME_LEN, UtsName, UtsNames, find_uts_name, find_uts_names};
 pub use validate::{ImageClass, ValidateError, Validated, validate_payload};
-pub use vmlinux::{KnownNote, LinkBase, Note, Notes, PT_LOAD, PT_NOTE, Segment, Vmlinux};
+pub use vmlinux::{
+    KnownNote, LinkBase, MAX_NOTE_NAME, MAX_NOTE_SEGMENTS, MAX_NOTES, Note, Notes, PT_LOAD,
+    PT_NOTE, Segment, Vmlinux,
+};
 pub use x86::{LoadFlags, X86Setup, XLoadFlags};
 pub use x86_efi::EfiHandover;
 pub use xz::{XzCheck, XzStream, XzStreamFooter, XzStreamHeader};

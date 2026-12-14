@@ -147,7 +147,8 @@ fn more(o: &mut String, r: &Report<'_>, data: &[u8], extra: &Extra<'_>) {
             );
         }
         let _ = writeln!(o, "  load segments: {}", v.load_segments().count());
-        for n in v.notes() {
+        let mut notes = v.notes();
+        for n in notes.by_ref() {
             match n {
                 Ok(n) => {
                     let k = n.known();
@@ -171,6 +172,9 @@ fn more(o: &mut String, r: &Report<'_>, data: &[u8], extra: &Extra<'_>) {
                     let _ = writeln!(o, "  warning: note: {e}");
                 }
             }
+        }
+        if notes.truncated() {
+            o.push_str("  warning: notes truncated: not every PT_NOTE segment was read\n");
         }
     }
     if let Some(b) = &extra.banner {

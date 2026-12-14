@@ -362,3 +362,32 @@ fn cli_x86_blocks() {
     assert!(out.contains("boot loader: not set"), "{out}");
     assert!(!out.contains("LILO"), "{out}");
 }
+
+#[test]
+fn cli_notes_amplification() {
+    // 1000 PT_NOTE headers over one region of 1000 empty notes: a small file that asked for a million notes.
+    let (headers, region) = (1000usize, 12_000usize);
+    let at = 64 + 56 * headers;
+    let mut b = vec![0u8; at + region];
+    b[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    b[16] = 2;
+    b[18] = 62;
+    b[32..40].copy_from_slice(&64u64.to_le_bytes());
+    b[54..56].copy_from_slice(&56u16.to_le_bytes());
+    b[56..58].copy_from_slice(&(headers as u16).to_le_bytes());
+    for i in 0..headers {
+        let p = 64 + 56 * i;
+        b[p] = 4;
+        b[p + 8..p + 16].copy_from_slice(&(at as u64).to_le_bytes());
+        b[p + 32..p + 40].copy_from_slice(&(region as u64).to_le_bytes());
+    }
+    let f = scratch("amp.elf", &b);
+    let o = run(&[f.to_str().unwrap()]);
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert!(out.len() < 200_000, "{} bytes of output", out.len());
+    assert!(out.contains("\"notes_truncated\":true"), "no mark");
+    let o = run(&["--text", f.to_str().unwrap()]);
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert!(out.len() < 100_000, "{} bytes of output", out.len());
+    assert!(out.contains("warning: notes truncated"), "no mark");
+}

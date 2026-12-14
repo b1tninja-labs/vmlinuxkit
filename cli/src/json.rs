@@ -211,7 +211,8 @@ fn vmlinux_block(o: &mut String, v: &vmlinuxkit::Vmlinux<'_>) {
         );
     }
     o.push_str("],\"notes\":[");
-    for (i, n) in v.notes().enumerate() {
+    let mut notes = v.notes();
+    for (i, n) in notes.by_ref().enumerate() {
         if i > 0 {
             o.push(',');
         }
@@ -238,7 +239,7 @@ fn vmlinux_block(o: &mut String, v: &vmlinuxkit::Vmlinux<'_>) {
             }
         }
     }
-    o.push_str("]}");
+    let _ = write!(o, "],\"notes_truncated\":{}}}", notes.truncated());
 }
 
 fn banner_block(o: &mut String, b: &vmlinuxkit::Banner<'_>) {

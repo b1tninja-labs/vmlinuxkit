@@ -9,8 +9,9 @@
 //! headers, 5-7 for notes), not from the reader.
 
 use vmlinuxkit::{
-    Error, KnownNote, LinkBase, MAX_NAME, MAX_SECTIONS, Note, PT_LOAD, PT_NOTE, SHN_ABS,
-    SHN_XINDEX, SHT_NOBITS, SHT_STRTAB, SHT_SYMTAB, SHT_SYMTAB_SHNDX, Section, Sections, Vmlinux,
+    Error, KnownNote, LinkBase, MAX_NAME, MAX_NOTE_NAME, MAX_NOTE_SEGMENTS, MAX_NOTES,
+    MAX_SECTIONS, Note, PT_LOAD, PT_NOTE, SHN_ABS, SHN_XINDEX, SHT_NOBITS, SHT_STRTAB, SHT_SYMTAB,
+    SHT_SYMTAB_SHNDX, Section, Sections, Vmlinux,
 };
 
 struct Phdr {
@@ -962,4 +963,65 @@ fn vmlinux_sections_real() {
         Some(y) => println!("symbols: {}", y.len()),
         None => println!("symbols: none (stripped)"),
     }
+}
+
+/// Up to 65535 `PT_NOTE` headers can point at one region, so a small file could ask for hundreds of millions of
+/// notes: a range already read is not read again, and the number of notes and the length of a name are capped.
+#[test]
+fn vmlinux_notes_amplification() {
+    let one = note(b"GNU\0", 3, &[1, 2, 3, 4], 4, false);
+    // 1000 headers over the same region: the region is read once and the reader says it left segments out.
+    let n = 1000usize;
+    let at = 64 + n * 56;
+    let phdrs: Vec<Phdr> = (0..n)
+        .map(|_| note_seg(at as u64, one.len() as u64, 4))
+        .collect();
+    let mut img = elf64(0, &phdrs, 56, at + one.len());
+    img[at..].copy_from_slice(&one);
+    let mut notes = Vmlinux::parse(&img).unwrap().notes();
+    assert_eq!(notes.by_ref().count(), 1);
+    assert!(notes.truncated());
+    // A segment that only overlaps an earlier one is left out too.
+    let two: Vec<u8> = [one.clone(), one.clone()].concat();
+    let mut img = elf64(
+        0,
+        &[
+            note_seg(0x200, two.len() as u64, 4),
+            note_seg(0x200 + one.len() as u64, one.len() as u64, 4),
+        ],
+        56,
+        0x200 + two.len(),
+    );
+    img[0x200..].copy_from_slice(&two);
+    let mut notes = Vmlinux::parse(&img).unwrap().notes();
+    assert_eq!(notes.by_ref().count(), 2);
+    assert!(notes.truncated());
+    // Exactly the cap is complete; one more is not.
+    for (count, truncated) in [(MAX_NOTES, false), (MAX_NOTES + 1, true)] {
+        let img = with_notes(&one.repeat(count), 4);
+        let mut notes = Vmlinux::parse(&img).unwrap().notes();
+        assert_eq!(notes.by_ref().count(), MAX_NOTES, "{count}");
+        assert_eq!(notes.truncated(), truncated, "{count}");
+    }
+    // More disjoint note segments than are remembered.
+    let at = 64 + (MAX_NOTE_SEGMENTS + 1) * 56;
+    let phdrs: Vec<Phdr> = (0..=MAX_NOTE_SEGMENTS)
+        .map(|i| note_seg((at + i * one.len()) as u64, one.len() as u64, 4))
+        .collect();
+    let mut img = elf64(0, &phdrs, 56, at + (MAX_NOTE_SEGMENTS + 1) * one.len());
+    img[at..].copy_from_slice(&one.repeat(MAX_NOTE_SEGMENTS + 1));
+    let mut notes = Vmlinux::parse(&img).unwrap().notes();
+    assert_eq!(notes.by_ref().count(), MAX_NOTE_SEGMENTS);
+    assert!(notes.truncated());
+    // An over-long name is one error, and the note after it is still read.
+    let mut long = vec![b'x'; MAX_NOTE_NAME + 1];
+    long.push(0);
+    let mut fits = vec![b'x'; MAX_NOTE_NAME];
+    fits.push(0);
+    let blob = [note(&long, 1, &[], 4, false), note(&fits, 2, &[], 4, false)].concat();
+    let img = with_notes(&blob, 4);
+    let r = collect(&img);
+    assert_eq!(r.len(), 2);
+    assert_eq!(r[0].as_ref().err(), Some(&Error::Limit));
+    assert_eq!(r[1].as_ref().unwrap().name.len(), MAX_NOTE_NAME);
 }
