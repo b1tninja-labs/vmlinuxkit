@@ -4,7 +4,7 @@ Read-only, sans-I/O reader for Linux kernel images. Give it bytes; it tells you 
 does, and where the compressed payload is. It never decompresses, boots, emulates or executes anything, does no I/O,
 uses no `unsafe` and has no dependencies.
 
-Status: **0.2.0** (`vmlinuxkit` and `vmlinuxkit-cli` on crates.io). `CHANGELOG.md` lists what changed since 0.1.0,
+Status: **0.2.1** (`vmlinuxkit` and `vmlinuxkit-cli` on crates.io). `CHANGELOG.md` lists what changed since 0.1.0,
 including changes of behaviour and of the API.
 
 `identify` recognises:
@@ -40,7 +40,7 @@ Added in 0.2.0:
   `Vec<u8>`; the crate writes no file. It needs the default `alloc` feature; without it the crate needs no allocator.
 - `init_uts_ns`, the embedded kernel config, a comparison of the version sources, FIT hash checking, and xz, `.lzma` and
   LZ4 headers.
-- The fixes listed under 0.2.0 in `CHANGELOG.md`, some of which change behaviour.
+- The fixes listed under 0.2.0 and 0.2.1 in `CHANGELOG.md`, some of which change behaviour.
 
 The roadmap (`ROADMAP.md`) lists what is not built or not yet checked against a real input: a rebuild command in the
 command-line tool, and bzip2 and lzo headers among them.

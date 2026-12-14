@@ -16,7 +16,7 @@ on a detail.
 | `vmlinuxkit-cli` | `cli/` | yes, second | the `vmlinuxkit` command; depends on the library |
 
 Both are members of one workspace, so the workflow uses `cargo publish -p <name>`, library first, then waits for the
-index. `cli/Cargo.toml` names the library as `{ path = "..", version = "0.2.0" }`; cargo drops `path` on publish.
+index. `cli/Cargo.toml` names the library as `{ path = "..", version = "0.2.1" }`; cargo drops `path` on publish.
 
 ## `cargo package` results (2026-12-05)
 

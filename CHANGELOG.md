@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.1 (2026-12-13)
+
 Changes that alter behaviour since 0.2.0:
 
 - The command prints at most the first 256 bytes of a `Linux` build salt note (`salt` in JSON, `build salt` in text);
