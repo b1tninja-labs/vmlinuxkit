@@ -808,3 +808,59 @@ fn cli_payload_formats_and_byte_orders_are_named() {
         );
     }
 }
+
+/// A PE header for `machine`, then a place-relative export table, then a kallsyms table; returns the file and the
+/// export table's offset in it. The PE header says nothing about the word size, so a recovered table has to.
+fn pe_then_exports(machine: u16) -> (Vec<u8>, ksymtab::Image, u64) {
+    let img = ksymtab::build(ksymtab::Opts {
+        crcs: ksymtab::Crcs::Literal,
+        split: ksymtab::Split::Flags,
+        names: ksymtab::Names::Stripped,
+        ..ksymtab::Opts::default()
+    });
+    let mut file = pe(machine, 0x80, true);
+    let at = file.len() as u64;
+    file.extend_from_slice(&img.bytes[ksymtab::SEG..]);
+    while file.len() % 8 != 0 {
+        file.push(0);
+    }
+    let spec = kallsyms::Spec::v7();
+    file.extend_from_slice(&kallsyms::build(&spec, &kallsyms::symbols_for(&spec)).image);
+    (file, img, at)
+}
+
+fn export_values(json: &str, img: &ksymtab::Image, at: u64) -> usize {
+    img.syms
+        .iter()
+        .filter(|s| {
+            json.contains(&format!(
+                "\"name\":\"{}\",\"value\":\"{:#x}\"",
+                s.name,
+                s.value - ksymtab::BASE64 + at
+            ))
+        })
+        .count()
+}
+
+/// With no header to say how wide a word is, the kallsyms table found in the same file does: 8 bytes, 64 bits.
+#[test]
+fn cli_exports_take_the_word_size_from_the_kallsyms_table() {
+    // x86-64: place-relative tables are possible.
+    let (file, img, at) = pe_then_exports(62);
+    let f = scratch("pe-x86-exports.efi", &file);
+    let out =
+        String::from_utf8(run(&["--recover", "--exports", f.to_str().unwrap()]).stdout).unwrap();
+    assert_eq!(export_values(&out, &img, at), img.syms.len(), "{out}");
+}
+
+/// A machine the reader has no name for is passed on as it is, and only x86 and arm64 select place-relative tables:
+/// the same file with an unknown machine gets no exports, not a search over every layout.
+#[test]
+fn cli_exports_of_an_unnamed_machine_are_not_place_relative() {
+    let (file, img, at) = pe_then_exports(0x1234);
+    let f = scratch("pe-other-exports.efi", &file);
+    let out =
+        String::from_utf8(run(&["--recover", "--exports", f.to_str().unwrap()]).stdout).unwrap();
+    assert_eq!(export_values(&out, &img, at), 0, "{out}");
+    assert!(out.contains("machine-0x1234"), "{out}");
+}

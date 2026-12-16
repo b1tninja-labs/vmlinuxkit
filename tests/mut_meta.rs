@@ -572,3 +572,29 @@ fn rebuild_init_text_alone_does_not_say_where_the_code_ends() {
     assert_eq!(first.size, image.len() as u64);
     assert!(model.sections.iter().all(|s| s.name != ".init.text"));
 }
+
+/// The symbol table section says it is word-aligned (`sh_addralign` of 8 for a 64-bit file), and so does nothing
+/// else about it by accident: the other tables say 1.
+#[cfg(feature = "alloc")]
+#[test]
+fn rebuild_symbol_table_section_is_aligned() {
+    let data = [1u8; 16];
+    let out = model_of(vec![segment(0x1000, &data, 16)], vec![])
+        .write(1 << 20)
+        .expect("a file");
+    let shoff = usize::try_from(u64::from_le_bytes(out[0x28..0x30].try_into().unwrap())).unwrap();
+    let shnum = usize::from(u16::from_le_bytes(out[0x3c..0x3e].try_into().unwrap()));
+    let mut seen = Vec::new();
+    for i in 1..shnum {
+        let h = &out[shoff + i * 64..shoff + (i + 1) * 64];
+        let kind = u32::from_le_bytes(h[4..8].try_into().unwrap());
+        let align = u64::from_le_bytes(h[48..56].try_into().unwrap());
+        seen.push((kind, align));
+    }
+    // SHT_SYMTAB = 2, SHT_STRTAB = 3.
+    assert!(seen.contains(&(2, 8)), "{seen:?}");
+    assert!(
+        seen.iter().filter(|s| s.0 == 3).all(|s| s.1 == 1),
+        "{seen:?}"
+    );
+}
