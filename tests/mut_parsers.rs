@@ -13,8 +13,8 @@ use common::put;
 use dtb::{Opts, build, node, prop, set_word};
 use ukigen::{build as build_pe, sec};
 use vmlinuxkit::{
-    ArmZImage, Compression, Error, Fdt, MAX_NAME, SHN_XINDEX, SHT_NULL, SHT_STRTAB, SHT_SYMTAB,
-    SHT_SYMTAB_SHNDX, SectionKind, Sections, UImageHeader, Uki,
+    ArmZImage, Compression, Error, Fdt, GzipMember, MAX_NAME, SHN_XINDEX, SHT_NULL, SHT_STRTAB,
+    SHT_SYMTAB, SHT_SYMTAB_SHNDX, SectionKind, Sections, UImageHeader, Uki,
 };
 
 // ---- arm.rs: `appended_dtb` accepts a totalsize of exactly the 40-byte header ----
@@ -280,4 +280,17 @@ fn uki_profile_base_ends_at_the_first_profile() {
     let p0 = u.profile(0).unwrap();
     assert_eq!(p0.count(SectionKind::Dtb), 1);
     assert_eq!(p0.count(SectionKind::Cmdline), 0);
+}
+
+// ---- gzip.rs: a member whose DEFLATE data is empty ends exactly where the trailer starts ----
+
+#[test]
+fn gzip_member_with_no_deflate_bytes() {
+    // 10-byte header (magic, CM 8, no flags, MTIME 0, XFL 0, OS 3), then the 8-byte trailer.
+    let mut b = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3];
+    b.extend_from_slice(&[0; 8]);
+    let m = GzipMember::parse(&b).unwrap();
+    assert_eq!(m.header.data_offset, 10);
+    // One byte short: the header and the trailer would overlap.
+    assert!(GzipMember::parse(&b[..17]).is_err());
 }
