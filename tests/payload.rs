@@ -345,9 +345,22 @@ fn payload_sniff_scan_real() {
             validate_payload(&vmlinux).unwrap().class,
             ImageClass::ElfVmlinux
         );
-        assert_eq!(fmt, Compression::Gzip, "only a gzip trailer is checked");
-        let member = GzipMember::parse(&data[hit.offset..p.offset + p.length]).unwrap();
-        assert!(member.trailer.verify(&vmlinux));
+        if fmt == Compression::Gzip {
+            let member = GzipMember::parse(&data[hit.offset..p.offset + p.length]).unwrap();
+            assert!(member.trailer.verify(&vmlinux));
+        } else {
+            // Every other format has the inflated size appended by the build: the supplied vmlinux has that size.
+            // That is the image's claim agreeing with the caller's decompressor, not a checksum.
+            let want = p.size_trailer(&data).expect("size the build appended");
+            assert_eq!(usize::try_from(want).unwrap(), vmlinux.len());
+            if fmt == Compression::Zstd {
+                let h = ZstdFrameHeader::parse(&data[hit.offset..]).unwrap();
+                eprintln!("zstd frame header: {h:?}");
+                if let Some(n) = h.content_size {
+                    assert_eq!(usize::try_from(n).unwrap(), vmlinux.len());
+                }
+            }
+        }
     }
     // Not an assertion: how many other places match, which is the false-positive evidence.
     eprintln!(
