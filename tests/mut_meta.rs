@@ -514,3 +514,61 @@ fn rebuild_layout_has_no_overlap_and_no_slack() {
         assert_eq!(out.len() as u64, shoff + shnum * 64, "{count} sections");
     }
 }
+
+/// "Complete" needs all three of: nothing left unparsed, a build version, and a timestamp. A banner with an empty
+/// `UTS_VERSION` placeholder that still carries text after it has a timestamp but no build version.
+#[test]
+fn is_complete_needs_every_part() {
+    let ts = "Mon Jan  1 00:00:00 UTC 2024";
+    let full = banner(&format!("#1 SMP {ts}"));
+    assert!(Banner::parse(&full).unwrap().is_complete());
+    // No build version: the word after `#` is empty.
+    let d = banner(&format!("# SMP {ts}"));
+    let b = Banner::parse(&d).unwrap();
+    assert_ne!(b.timestamp, b"");
+    assert!(!b.is_complete());
+    // No timestamp.
+    let d = banner("#1 SMP");
+    let b = Banner::parse(&d).unwrap();
+    assert_eq!(b.timestamp, b"");
+    assert!(!b.is_complete());
+}
+
+/// Only `.init.text` known (no `_etext`) is still "no telling where the code ends": the executable segment is
+/// code throughout, not split around the init text.
+#[cfg(feature = "alloc")]
+#[test]
+fn rebuild_init_text_alone_does_not_say_where_the_code_ends() {
+    use vmlinuxkit::SectionUse;
+    let spec = emit::Spec {
+        elf: false,
+        ..emit::Spec::v7()
+    };
+    let mut syms = emit::symbols_for(&spec);
+    let (from, to) = (syms[1].addr, syms[3].addr);
+    assert!(from < to);
+    let mark = |addr, name: &str| emit::Sym {
+        addr,
+        kind: b'T',
+        name: name.into(),
+    };
+    syms.insert(2, mark(from, "_sinittext"));
+    syms.insert(5, mark(to, "_einittext"));
+    let image = emit::build(&spec, &syms).image;
+    let k = Kallsyms::find_with_base(&image, spec.base).expect("a table");
+    let model = ElfModel::from_kallsyms(
+        &k,
+        &RebuildOptions {
+            machine: Some(62),
+            ..RebuildOptions::default()
+        },
+    )
+    .expect("a model");
+    let first = &model.sections[0];
+    assert_eq!(
+        (first.name.as_str(), first.usage),
+        (".text", SectionUse::Text)
+    );
+    assert_eq!(first.size, image.len() as u64);
+    assert!(model.sections.iter().all(|s| s.name != ".init.text"));
+}
