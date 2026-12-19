@@ -215,6 +215,9 @@ v6.12 has only the four tables (normal, gpl). From v7.1 there are no `_gpl` tabl
   with MODVERSIONS, by a relocatable powerpc kernel, by s390's `RELOCATABLE` from v5.2, and by User-Mode Linux
   (`arch/um` `LD_SCRIPT_DYN`, an x86 image). x86 proper and arm64 do not use it (no select found in their Kconfig at
   v5.4/v5.10/v6.4).
+- Up to v4.9 (read at v4.4.59 and v4.9.33, `include/linux/export.h`) the slot is a `static const unsigned long` set to
+  `&__crc_<sym>`: pointer width, so 8 bytes on a 64-bit kernel (Alpine 4.4.59 x86-64: `__kcrctab` 30632 bytes for 3829
+  entries, the CRC zero-extended). v4.14.167 writes the 4-byte `.long`; the tags between were not read.
 - v5.19+: the word is a literal written from C (`export-internal.h`), and the relative form is gone.
 - v6.5+: `SYMBOL_CRC(sym, 0xXXXXXXXX, sec)` emitted by modpost (scripts/mod/modpost.c v6.12 line ~1815) puts the
   CRC literal directly into `___kcrctab[_gpl]+sym` as `.long`. So kcrctab holds the CRC value itself.

@@ -61,7 +61,7 @@ fn assert_exports(k: &Ksymtab<'_>, img: &Image, o: Opts, what: &str) {
             "{what}: namespace of {}",
             s.name
         );
-        let crc = matches!(o.crcs, Crcs::Literal | Crcs::Relative).then_some(s.crc);
+        let crc = matches!(o.crcs, Crcs::Literal | Crcs::Relative | Crcs::Pointer).then_some(s.crc);
         assert_eq!(e.crc, crc, "{what}: crc of {}", s.name);
         let gpl = (o.split != Split::One).then_some(s.gpl);
         assert_eq!(e.gpl_only, gpl, "{what}: gpl of {}", s.name);
@@ -74,7 +74,7 @@ fn variants() -> Vec<Opts> {
     for bits in [32u8, 64] {
         for be in [false, true] {
             for shape in [Shape::Prel12, Shape::Prel8, Shape::Abs3, Shape::Abs2] {
-                for crcs in [Crcs::None, Crcs::Literal, Crcs::Relative] {
+                for crcs in [Crcs::None, Crcs::Literal, Crcs::Relative, Crcs::Pointer] {
                     for split in [Split::One, Split::Two, Split::Flags] {
                         let prel = matches!(shape, Shape::Prel12 | Shape::Prel8);
                         let machine = match (prel, bits, be) {
@@ -89,6 +89,11 @@ fn variants() -> Vec<Opts> {
                         };
                         // Relative CRCs exist only on powerpc, which has absolute entries.
                         if crcs == Crcs::Relative && prel {
+                            continue;
+                        }
+                        // `unsigned long` slots are older than place-relative entries; on 32 bits they are
+                        // `Literal`.
+                        if crcs == Crcs::Pointer && (prel || bits == 32 || split == Split::Flags) {
                             continue;
                         }
                         all.push(Opts {
@@ -1086,6 +1091,76 @@ fn ksymtab_real_agrees_with_kallsyms() {
     assert!(
         equal * 10 > k.len() * 9,
         "most exports are text or data symbols"
+    );
+}
+
+/// Exports against the build's own `Module.symvers`: for every `vmlinux` line the recovered name, CRC, GPL flag and
+/// namespace must be equal, and the sets of names must be equal. `VMLINUXKIT_REAL_MODULE_SYMVERS` is the file of the
+/// same build as `VMLINUXKIT_REAL_VMLINUX`. A line is `crc<TAB>name<TAB>module<TAB>type<TAB>namespace`; `type` is
+/// `EXPORT_SYMBOL` or `EXPORT_SYMBOL_GPL`. Every mismatch is listed, not the first.
+#[test]
+#[ignore = "ksymtab.real, ksymtab.kcrctab, ksymtab.kflagstab: set VMLINUXKIT_REAL_VMLINUX and VMLINUXKIT_REAL_MODULE_SYMVERS"]
+fn ksymtab_real_module_symvers() {
+    let d = std::fs::read(env("VMLINUXKIT_REAL_VMLINUX")).unwrap();
+    let text = std::fs::read_to_string(env("VMLINUXKIT_REAL_MODULE_SYMVERS")).unwrap();
+    // name -> (crc, gpl, namespace)
+    let mut want: BTreeMap<&str, (u32, bool, &str)> = BTreeMap::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() < 4 || f[2] != "vmlinux" {
+            continue;
+        }
+        let crc = u32::from_str_radix(f[0].trim_start_matches("0x"), 16).unwrap();
+        let gpl = match f[3] {
+            "EXPORT_SYMBOL" => false,
+            "EXPORT_SYMBOL_GPL" => true,
+            other => panic!("unknown export type {other}"),
+        };
+        let ns = f.get(4).copied().unwrap_or("");
+        assert!(want.insert(f[1], (crc, gpl, ns)).is_none(), "{line}");
+    }
+    let k = search(&d).unwrap();
+    assert_eq!(k.crc_state(), CrcState::Found);
+    let mut got: BTreeMap<&str, (Option<u32>, Option<bool>, &str)> = BTreeMap::new();
+    for e in k.exports() {
+        let name = std::str::from_utf8(e.name).unwrap();
+        let ns = e.namespace.map_or("", |n| std::str::from_utf8(n).unwrap());
+        assert!(
+            got.insert(name, (e.crc, e.gpl_only, ns)).is_none(),
+            "{name} twice"
+        );
+    }
+    let mut problems: Vec<String> = Vec::new();
+    for (n, w) in &want {
+        match got.get(n) {
+            None => problems.push(format!("missing {n}")),
+            Some((crc, gpl, ns)) => {
+                if *crc != Some(w.0) {
+                    problems.push(format!("{n}: crc {crc:x?} want {:#x}", w.0));
+                }
+                if *gpl != Some(w.1) {
+                    problems.push(format!("{n}: gpl {gpl:?} want {}", w.1));
+                }
+                if *ns != w.2 {
+                    problems.push(format!("{n}: namespace {ns:?} want {:?}", w.2));
+                }
+            }
+        }
+    }
+    for n in got.keys().filter(|n| !want.contains_key(*n)) {
+        problems.push(format!("extra {n}"));
+    }
+    println!(
+        "{} exports, {} Module.symvers vmlinux lines, {} problems",
+        got.len(),
+        want.len(),
+        problems.len()
+    );
+    assert!(
+        problems.is_empty(),
+        "{} mismatches, first 20: {:#?}",
+        problems.len(),
+        &problems[..problems.len().min(20)]
     );
 }
 

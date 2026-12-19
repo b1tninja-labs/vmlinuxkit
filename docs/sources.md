@@ -744,3 +744,30 @@ Each file was fetched once with `curl` from the vendor's own mirror into its own
 - **`file(1)` as a second reader.** file-5.48 in the Arch WSL distro prints the setup header of a bzImage ("setup size 512*N, syssize, protocol, from protected-mode code at offset X Y bytes <FMT> compressed, handover offset"); `x86_real_file_tool` compares it with the crate (see `x86.real` in `ROADMAP.md`). `file` cuts the version string at a limit of its own (5 bytes short on Rocky).
 - **Tools on this machine.** `xz` and `bzip2` (Git for Windows), python 3.14 `lzma`, `bz2`, `zlib`, `compression.zstd`; in the Arch WSL distro `xz`, `bzip2`, `lz4`, `zstd`, `objdump`, `objcopy` and `file`. No `lzop` or `ukify` anywhere.
 - **Not found.** A kernel whose payload is **bzip2** or **lzo** (only chance matches in the other kernels), an arm64 compressed `Image.gz` or zboot, a second lz4 vendor. Slackware's `huge.s/bzImage` paths I tried returned 404 on two mirrors, so no Slackware kernel was read.
+## Ground truth for symbol recovery (2026-12-19)
+
+Six x86-64 kernels of the Alpine Linux distribution, each the same build's `vmlinuz`, `System.map` (package `linux-<flavor>`, `/boot`) and `Module.symvers` (package `linux-<flavor>-dev`, `/usr/src/linux-headers-*`), from the official mirror `dl-cdn.alpinelinux.org`, one file at a time into `D:\temp\claude\vmk-gt\`. Nothing was executed or mounted; `tar` unpacked the packages, and python `zlib` inflated the gzip payload of each `vmlinuz` to a `vmlinux`. None is in the repository.
+
+| Kernel | Branch, package (size of `linux-*` / `-dev`) | Layout |
+|---|---|---|
+| 4.4.59 | v3.5 `linux-vanilla-4.4.59-r1` (41745199 / 16429790 bytes) | absolute addresses, 8-byte count, `unsigned long` CRC slots |
+| 5.15.208 | v3.16 `linux-virt-5.15.208-r0` (27807613 / 20333004) | addresses first, base-relative with percpu base, 4-byte CRC |
+| 6.1.175 | v3.18 `linux-virt-6.1.175-r0` (33647185 / 17693249) | the same, with `seqs_of_names` |
+| 6.12.122 | v3.22 `linux-virt-6.12.122-r0` (40814126 / 19195864) | count first, percpu base-relative |
+| 6.18.68 | v3.23 `linux-virt-6.18.68-r0` (42286902 / 21597613) | count first, base-relative, no percpu |
+| 7.3.10 | edge `linux-virt-7.3.10-r0` (44345260 / 22675313) | place-relative, one `__ksymtab`, `__kflagstab` |
+
+The 7.3.7 build held earlier (`System.map` only) is no longer on the mirror; the 7.3.10 package pair replaces it as the v7.x ground truth, and the 7.3.7 numbers in `ROADMAP.md` stay as measured.
+
+Results (ignored tests `kallsyms_system_map`, `kallsyms_real_self_check`, `ksymtab_real_module_symvers`, `ksymtab_real_sections`, `ksymtab_real_agrees_with_kallsyms`; every one passes on all six):
+
+- `Module.symvers` `vmlinux` lines against the recovered exports, name, CRC, GPL flag and namespace, set equality: 6729 (4.4), 8986 (5.15), 9103 (6.1), 9901 (6.12), 10123 (6.18), 10340 (7.3.10), 0 problems each. The stripped-image search and the section-header path return the same tables.
+- `System.map` against the recovered (type, name, address) set: 60204 (4.4), 89328 (5.15), 77267 (6.1), 138220 (6.12), 146182 (6.18), 163837 (7.3.10), equal. Also equal when the first load segment is read as a raw image.
+- Three differences between a table and a map are the generator's or `mksysmap`'s, each read at a kernel.org tag (git.kernel.org, `plain/` of the file at the tag, read this session):
+  - `scripts/kallsyms.c` v4.4.59 and v6.12.122, `make_percpus_absolute`: with `--absolute-percpu` every symbol in `__per_cpu_start..__per_cpu_end` has its type set to `A` (the map keeps nm's `D` or `d`; 241 symbols at 4.4, 333 at 5.15, 342 at 6.1, 350 at 6.12). The 6.18 and 7.3 tables keep nm's letter.
+  - `scripts/kallsyms.c` v6.1.175, `is_ignored_symbol`: the tables' own labels (`kallsyms_addresses`, `_offsets`, `_relative_base`, `_num_syms`, `_names`, `_markers`, `_token_table`, `_token_index`, `_seqs_of_names`) are left out of the table by exact name up to v6.3 and are in it at v6.12.122 (the same file at v6.12.122 has no such list).
+  - `scripts/mksysmap` v5.15.208: `System.map` drops names beginning `.L` or `L0`, `$a`, `$d`, `$t` and any containing `__crc_`; the table keeps them (1084 `.LC*` at 5.15, 423 at 4.4).
+- `include/linux/export.h` v4.4.59 and v4.9.33: `__kcrctab_<sym>` is `static const unsigned long` set to the address of the weak absolute symbol `__crc_<sym>`, so a slot is 8 bytes on x86-64 (the 4.4.59 `__kcrctab` is 30632 bytes for 3829 entries). v4.14.167 writes `.long` (and `.long ... - .` under `CONFIG_MODULE_REL_CRCS`). `docs/facts-kallsyms.md` section 2.4 says a slot is 4 bytes at every version up to v6.4; that is wrong before the change between v4.9.33 and v4.14.167 (tags read; the commit was not looked for). No `config-*` of these six has `CONFIG_MODULE_REL_CRCS`, so the place-relative form has no real kernel here.
+- Absolute addresses: only the 4.4.59 kernel carries `kallsyms_addresses`; the 5.15 and later builds all carry `kallsyms_offsets`. No kernel from v4.6 to v6.10 with `CONFIG_KALLSYMS_BASE_RELATIVE` off was found.
+
+Found by this and fixed: the search reported `CrcState::Unrecognised` on the 4.4.59 kernel (it read CRC slots as 4 bytes); and a run of nine pairs of string pointers in its `.rodata` (a workqueue name table, 4 runs, 33 entries) was counted as `stray_entries`. Both have tests (`Crcs::Pointer` in the emitter, `ksymtab_real_*` on 4.4.59).

@@ -38,6 +38,9 @@ pub enum Crcs {
     Relative,
     /// Room for the array, all zero.
     Zero,
+    /// `unsigned long` slots holding the CRC as the value of an absolute symbol (up to v4.9): eight bytes on a
+    /// 64-bit kernel, zero-extended; four bytes on a 32-bit one, which is `Literal`.
+    Pointer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,8 +275,13 @@ pub fn build_with(o: Opts, mut syms: Vec<Sym>) -> Image {
     w.align(8);
     let ksymtab = w.append(n * entry_size);
     let kcrctab = w.b.len();
+    let cw = if o.crcs == Crcs::Pointer && wide {
+        8
+    } else {
+        4
+    };
     if o.crcs != Crcs::None {
-        w.append(4 * n);
+        w.append(cw * n);
     }
     let kflagstab = w.b.len();
     if o.split == Split::Flags {
@@ -350,9 +358,10 @@ pub fn build_with(o: Opts, mut syms: Vec<Sym>) -> Image {
                 Shape::Abs3 | Shape::Abs2 => w.word(at + word * f, t.unwrap_or(0), wide),
             }
         }
-        let slot = kcrctab + 4 * i;
+        let slot = kcrctab + cw * i;
         match o.crcs {
-            Crcs::Literal => w.u32(slot, s.crc),
+            Crcs::Pointer if wide => w.u64(slot, u64::from(s.crc)),
+            Crcs::Literal | Crcs::Pointer => w.u32(slot, s.crc),
             Crcs::Relative => {
                 let target = crc_words + 4 * i;
                 w.u32(target, s.crc);
@@ -415,9 +424,9 @@ pub fn build_with(o: Opts, mut syms: Vec<Sym>) -> Image {
             ));
         }
         if o.crcs != Crcs::None {
-            tables.push(("__kcrctab", kcrctab, 4 * first));
+            tables.push(("__kcrctab", kcrctab, cw * first));
             if o.split == Split::Two {
-                tables.push(("__kcrctab_gpl", kcrctab + 4 * first, 4 * (n - first)));
+                tables.push(("__kcrctab_gpl", kcrctab + cw * first, cw * (n - first)));
             }
         }
         if o.split == Split::Flags {

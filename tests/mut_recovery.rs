@@ -257,13 +257,16 @@ fn ksymtab_strays_are_counted_once() {
     f.align4();
     // Every export's value is the address of the first stray's name: a value is no namespace.
     let value = BASE32 + u32::try_from(strays[0]).unwrap();
+    // The other runs' values are symbols, not strings: a run whose values are strings is not entries
+    // (`ksymtab_string_pair_runs_are_not_strays`).
+    let symbol = BASE32 + u32::try_from(f.data.len()).unwrap();
     for &o in far {
-        f.entry(value, o);
+        f.entry(symbol, o);
     }
     // More than the sixty-four entries that are looked at beside the tables.
     f.zeros(600);
     for &o in near {
-        f.entry(value, o);
+        f.entry(symbol, o);
     }
     // Less than an entry, so that the runs do not touch, and no more than the next entry starts on.
     f.zeros(8);
@@ -282,6 +285,29 @@ fn ksymtab_strays_are_counted_once() {
     assert_eq!(k.tables()[0].count, 12);
     // The two other runs and the three strays; the repeated names are named by the table.
     assert_eq!(k.stray_entries(), 8 + 8 + 3);
+}
+
+/// A run of pairs of pointers into the names block whose first pointer is itself a string of the block is a table
+/// of strings (Linux 4.4 has one in `.rodata`), not exports left out: an export's value is a symbol.
+#[test]
+fn ksymtab_string_pair_runs_are_not_strays() {
+    let mut f = Flat::new();
+    let pool = [names("n", 0, 12), names("s", 0, 8)].concat();
+    let at = f.block(&pool);
+    let (chosen, pairs) = (&at[..12], &at[12..]);
+    f.align4();
+    let symbol = BASE32 + u32::try_from(f.data.len()).unwrap();
+    for &o in chosen {
+        f.entry(symbol, o);
+    }
+    f.zeros(600);
+    for &o in pairs {
+        f.entry(BASE32 + u32::try_from(o).unwrap(), o);
+    }
+    let k = f.search().unwrap();
+    assert_eq!(k.tables().len(), 1);
+    assert_eq!(k.tables()[0].count, 12);
+    assert_eq!(k.stray_entries(), 0);
 }
 
 /// The byte range of the size field of the section header called `section` in a little-endian ELF64 image.

@@ -451,6 +451,8 @@ pub struct Ksymtab<'a> {
     method: Method,
     crc: CrcState,
     relative_crc: bool,
+    /// Bytes per CRC slot: 4, or the pointer width where the slot is an `unsigned long` (up to v4.9).
+    crc_stride: usize,
     strays: usize,
 }
 
@@ -614,6 +616,13 @@ fn stray_entries(
         runs.all()
             .iter()
             .filter(|r| r.block == first.block && !chosen.iter().any(|c| c.offset == r.offset))
+            // An export's value is a symbol, never a string of the export names: a run of pairs of such strings
+            // (a table in `.rodata` of v4.4) is not entries left out.
+            .filter(|r| {
+                let value =
+                    entry(img, layout, r.offset, &mut 0).and_then(|e| img.offset_of(e.value));
+                value.and_then(|o| blocks.holding(o)) != Some(first.block)
+            })
     };
     let end = last.offset + last.count * size;
     // The strings that positions beside the tables name and no entry does.
@@ -733,6 +742,7 @@ impl<'a> Ksymtab<'a> {
             method: Method::Search,
             crc: CrcState::Unrecognised,
             relative_crc: false,
+            crc_stride: 4,
             strays: stray_entries(image, layout, &blocks, &all, &runs[..len]),
         };
         found.place_crc_and_flags();
@@ -788,29 +798,44 @@ impl<'a> Ksymtab<'a> {
                 nonzero * 2 > total && varied
             }
         };
-        let (crc_at, flag_at) =
-            if fits(5) && crcs_plausible(end) && usable_flags(end + 4 * total).is_some() {
-                (Some(end), usable_flags(end + 4 * total))
-            } else if fits(4) && crcs_plausible(end) {
-                (Some(end), None)
-            } else if self.count == 1 && fits(1) && usable_flags(end).is_some() {
-                (None, usable_flags(end))
-            } else if gap < SLACK {
-                (None, None)
-            } else {
-                return;
-            };
+        // Up to v4.9 a slot is an `unsigned long` holding the CRC as the value of an absolute symbol: eight bytes
+        // on a 64-bit kernel, the value zero-extended. No flag array follows one.
+        let wide_fits = self.image.wide && gap >= 8 * total && gap - 8 * total < SLACK;
+        let wide_plausible = |at: usize| {
+            let word = |i: usize| self.image.pointer(at + 8 * i);
+            let nonzero = (0..total)
+                .filter(|&i| word(i).is_some_and(|w| w != 0))
+                .count();
+            (0..total).all(|i| word(i).is_some_and(|w| u32::try_from(w).is_ok()))
+                && nonzero * 2 > total
+                && (1..total).any(|i| word(i) != word(0))
+        };
+        let wide = wide_fits && !fits(4) && wide_plausible(end);
+        let (crc_at, flag_at) = if wide {
+            (Some(end), None)
+        } else if fits(5) && crcs_plausible(end) && usable_flags(end + 4 * total).is_some() {
+            (Some(end), usable_flags(end + 4 * total))
+        } else if fits(4) && crcs_plausible(end) {
+            (Some(end), None)
+        } else if self.count == 1 && fits(1) && usable_flags(end).is_some() {
+            (None, usable_flags(end))
+        } else if gap < SLACK {
+            (None, None)
+        } else {
+            return;
+        };
+        self.crc_stride = if wide { 8 } else { 4 };
         self.crc = if crc_at.is_some() {
             CrcState::Found
         } else {
             CrcState::Absent
         };
         self.relative_crc =
-            crc_at.is_some_and(|at| self.crc_form([(at, total)]) == CrcForm::Relative);
+            !wide && crc_at.is_some_and(|at| self.crc_form([(at, total)]) == CrcForm::Relative);
         let mut done = 0;
         let count = self.count;
         for t in &mut self.tables[..count] {
-            t.crc = crc_at.map(|a| a + 4 * done);
+            t.crc = crc_at.map(|a| a + self.crc_stride * done);
             t.flags = flag_at.map(|a| a + done);
             done += t.count;
         }
@@ -858,6 +883,7 @@ impl<'a> Ksymtab<'a> {
     ///
     /// [`Error::Missing`] when neither names a non-empty table, [`Error::Malformed`] when a table does not hold
     /// whole entries of any layout or its names are not sorted, and the errors of the ELF readers.
+    #[allow(clippy::too_many_lines)]
     pub fn from_sections(d: &'a [u8]) -> Result<Self, Error> {
         let vm = Vmlinux::parse(d)?;
         let image = KsymImage::from_vmlinux(d, &vm)?;
@@ -882,6 +908,7 @@ impl<'a> Ksymtab<'a> {
                 method: Method::Sections,
                 crc: CrcState::Absent,
                 relative_crc: false,
+                crc_stride: 4,
                 strays: 0,
             };
             for &(span, crc, gpl) in &tables {
@@ -900,7 +927,22 @@ impl<'a> Ksymtab<'a> {
                 }
                 let crc = match crc {
                     Some(c) => {
-                        let at = (c.size == 4 * count)
+                        // Four bytes a slot, or the pointer width up to v4.9 (see `place_crc_and_flags`).
+                        let stride = if image.wide && c.size == 8 * count {
+                            8
+                        } else {
+                            4
+                        };
+                        if stride == 8
+                            && count > 0
+                            && out.crc != CrcState::Absent
+                            && out.crc_stride != 8
+                        {
+                            last_error = Error::Malformed;
+                            continue 'layout;
+                        }
+                        out.crc_stride = stride;
+                        let at = (c.size == stride * count)
                             .then(|| image.offset_of(c.vaddr))
                             .flatten()
                             .filter(|&a| a.checked_add(c.size).is_some_and(|e| e <= d.len()));
@@ -931,7 +973,11 @@ impl<'a> Ksymtab<'a> {
                 return Err(Error::Missing);
             }
             let arrays = out.tables().iter().filter_map(|t| Some((t.crc?, t.count)));
-            match out.crc_form(arrays) {
+            match if out.crc_stride == 8 {
+                CrcForm::Literal
+            } else {
+                out.crc_form(arrays)
+            } {
                 CrcForm::Literal => {}
                 CrcForm::Relative => out.relative_crc = true,
                 CrcForm::Unclear => {
@@ -1022,11 +1068,13 @@ impl<'a> Ksymtab<'a> {
             value: e.value,
             namespace: e.namespace,
             crc: t.crc.and_then(|at| {
-                let slot = at + 4 * i;
+                let slot = at + self.crc_stride * i;
                 if self.relative_crc {
                     self.image.word32(self.relative_target(slot)?)
-                } else {
+                } else if self.crc_stride == 4 {
                     self.image.word32(slot)
+                } else {
+                    u32::try_from(self.image.pointer(slot)?).ok()
                 }
             }),
             gpl_only: match t.flags {

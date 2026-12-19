@@ -6,6 +6,7 @@
 mod emit;
 
 use emit::{Built, Encoding, Order, Spec, Sym, build, symbols, symbols_for};
+use std::collections::BTreeMap;
 use vmlinuxkit::AddressEncoding as E;
 use vmlinuxkit::{
     AddressEncoding, Endian, Kallsyms, KallsymsError, Layout, MIN_SYMBOLS, Mapping, SeqsCheck,
@@ -1073,10 +1074,19 @@ fn kallsyms_real_self_check() {
     assert_eq!(k.text_address(), elf.link_base().map(|l| l.vaddr));
 }
 
+/// The names `scripts/mksysmap` keeps out of `System.map`.
+fn dropped_by_mksysmap(n: &str) -> bool {
+    n.starts_with(".L")
+        || n.starts_with("L0")
+        || ["$a", "$d", "$t"].iter().any(|p| n.starts_with(p))
+        || n.contains("__crc_")
+}
+
 /// The recovered (type, name, address) set must equal `System.map`, less what the generator drops: types
 /// `u`, `n` and absolute symbols other than the four it keeps (`is_ignored_symbol`).
 #[test]
 #[ignore = "needs VMLINUXKIT_REAL_VMLINUX and VMLINUXKIT_REAL_SYSTEM_MAP"]
+#[allow(clippy::too_many_lines)]
 fn kallsyms_system_map() {
     let image = real().expect("VMLINUXKIT_REAL_VMLINUX");
     let map = std::env::var("VMLINUXKIT_REAL_SYSTEM_MAP").expect("VMLINUXKIT_REAL_SYSTEM_MAP");
@@ -1105,7 +1115,58 @@ fn kallsyms_system_map() {
         })
         .collect();
     let k = Kallsyms::find(&image).expect("a table");
+    // With `--absolute-percpu` (x86-64 SMP, v4.4 to v6.14) the generator rewrites the type of every symbol in
+    // `__per_cpu_start..=__per_cpu_end` to `A` (`make_percpus_absolute`, scripts/kallsyms.c v6.12.122 and v4.4.59, read in
+    // docs/sources.md "Ground truth for symbol recovery"); the map keeps nm's letter. That is the one documented
+    // difference of type, applied only to that range; a table that kept nm's letter there fails the comparison.
+    // Up to v6.3 `is_ignored_symbol` also drops the generator's own tables by exact name, because they exist only
+    // from the second pass (scripts/kallsyms.c v6.1.175, `ignored_symbols`; in v6.12.122 the list is gone and the
+    // tables are in the table). The order of the tables tells which of the two a kernel is.
+    let own_tables = [
+        "kallsyms_addresses",
+        "kallsyms_offsets",
+        "kallsyms_relative_base",
+        "kallsyms_num_syms",
+        "kallsyms_names",
+        "kallsyms_markers",
+        "kallsyms_token_table",
+        "kallsyms_token_index",
+        "kallsyms_seqs_of_names",
+    ];
+    if k.evidence().layout == Layout::AddressesFirst {
+        let before = want.len();
+        want.retain(|s| !own_tables.contains(&s.name.as_str()));
+        println!(
+            "{} of the generator's own tables left out",
+            before - want.len()
+        );
+    }
+    let mut percpu_rewritten = 0;
+    // The v7.3 kernel read keeps nm's letters there, so the override is applied to the two encodings that carry
+    // it (absolute addresses and the percpu base-relative form), not to the place-relative one.
+    if matches!(
+        k.evidence().encoding,
+        AddressEncoding::BaseRelativePercpu | AddressEncoding::Absolute
+    ) {
+        let at = |n: &str| want.iter().find(|s| s.name == n).map(|s| s.addr);
+        let (lo, hi) = (at("__per_cpu_start"), at("__per_cpu_end"));
+        if let (Some(lo), Some(hi)) = (lo, hi) {
+            for s in want.iter_mut().filter(|s| (lo..=hi).contains(&s.addr)) {
+                if s.kind != b'A' {
+                    s.kind = b'A';
+                    percpu_rewritten += 1;
+                }
+            }
+        }
+    }
     let mut got = listed(&k);
+    // `System.map` is `nm -n vmlinux` through `scripts/mksysmap`, which drops local labels (a name beginning `.L` or
+    // `L0`, `$a`, `$d`, `$t`) and any name containing `__crc_` (scripts/mksysmap v5.15.208); the generator reads nm
+    // directly and keeps them, as `/proc/kallsyms` shows. Only table symbols that rule would drop are left out.
+    let before = got.len();
+    got.retain(|s| !dropped_by_mksysmap(&s.name));
+    println!("{} table symbols mksysmap would drop", before - got.len());
+    println!("{percpu_rewritten} percpu symbols read as type A, the generator's override");
     println!(
         "kallsyms {} symbols, System.map {} kept and {excluded} excluded, {:?}",
         got.len(),
@@ -1114,6 +1175,27 @@ fn kallsyms_system_map() {
     );
     got.sort();
     want.sort();
+    // Where only the type letter differs (same address and name), say so before failing: a table that stores a
+    // different letter than the map is a finding of its own, not a missing symbol.
+    let mut kinds: BTreeMap<(char, char), usize> = BTreeMap::new();
+    {
+        let by_key: BTreeMap<(u64, &str), u8> = got
+            .iter()
+            .map(|s| ((s.addr, s.name.as_str()), s.kind))
+            .collect();
+        for w in &want {
+            if let Some(&g) = by_key.get(&(w.addr, w.name.as_str())) {
+                if g != w.kind {
+                    *kinds
+                        .entry((char::from(w.kind), char::from(g)))
+                        .or_default() += 1;
+                }
+            }
+        }
+    }
+    if !kinds.is_empty() {
+        println!("type letters that differ, (System.map, table) -> count: {kinds:?}");
+    }
     let missing: Vec<_> = want
         .iter()
         .filter(|s| got.binary_search(s).is_err())
@@ -1130,7 +1212,12 @@ fn kallsyms_system_map() {
     );
     assert_eq!(got.len(), want.len());
     assert_eq!(got, want);
-    assert_eq!(k.evidence().seqs, SeqsCheck::Verified);
+    // `seqs_of_names` exists from v6.2 (and in the v6.1 stable series); a kernel before it has none to verify.
+    if k.evidence().layout == Layout::CountFirst {
+        assert_eq!(k.evidence().seqs, SeqsCheck::Verified);
+    } else {
+        assert_ne!(k.evidence().seqs, SeqsCheck::Mismatch);
+    }
     let text = want.iter().find(|s| s.name == "_text").map(|s| s.addr);
     assert_eq!(k.text_address(), text);
 
@@ -1140,8 +1227,20 @@ fn kallsyms_system_map() {
     let from = usize::try_from(load.offset).unwrap();
     let raw = &image[from..from + usize::try_from(load.filesz).unwrap()];
     let k = Kallsyms::find_with_base(raw, load.vaddr).expect("a table in the raw image");
-    assert_eq!(k.evidence().mapping, Mapping::CallerBase);
+    // A table that stores its own `relative_base` (v4.6 to v6.19) or absolute addresses is placed by them; the
+    // caller's base decides only when the image stores neither (v7.0 on).
+    let stored =
+        k.evidence().relative_base.is_some() || k.evidence().encoding == AddressEncoding::Absolute;
+    assert_eq!(
+        k.evidence().mapping,
+        if stored {
+            Mapping::Stored
+        } else {
+            Mapping::CallerBase
+        }
+    );
     let mut got = listed(&k);
+    got.retain(|s| !dropped_by_mksysmap(&s.name));
     got.sort();
     assert_eq!(got, want);
 }
