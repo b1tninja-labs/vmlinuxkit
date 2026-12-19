@@ -992,9 +992,11 @@ fn ksymtab_real_sections() {
 
     let s = find("__ksymtab_strings").unwrap();
     let candidates: Vec<_> = find_ksym_strings(&d).collect();
+    // A run may begin a few bytes early: the last CRC word before the section can end in printable bytes (the
+    // Android 6.12.38 kernel starts 5 bytes before `__ksymtab_strings`).
     let hit = candidates
         .iter()
-        .find(|c| c.offset == s.1)
+        .find(|c| c.offset <= s.1 && s.1 - c.offset <= 8)
         .expect("the section is a candidate");
     // The section ends at its last terminator, the run at the last name's.
     assert!(s.1 + s.2 - (hit.offset + hit.len) <= 1);
@@ -1011,6 +1013,80 @@ fn ksymtab_real_sections() {
         let e = searched.exports().find(|e| e.name == name.as_bytes());
         println!("{name}: {:?}", e.map(|e| (e.value, e.crc, e.gpl_only)));
     }
+}
+
+/// CRCs against the `__versions` of modules built against the same kernel: each module records the CRC the build
+/// gave every symbol it imports, which is `Module.symvers` for those symbols. `VMLINUXKIT_REAL_MODULES_DIR` is a
+/// directory of `.ko` files; names a module takes from a sibling module are not in the kernel and are skipped.
+#[test]
+#[ignore = "ksymtab.kcrctab real input: set VMLINUXKIT_REAL_VMLINUX and VMLINUXKIT_REAL_MODULES_DIR"]
+fn ksymtab_real_module_crcs() {
+    let d = std::fs::read(env("VMLINUXKIT_REAL_VMLINUX")).unwrap();
+    let k = search(&d).unwrap();
+    assert_eq!(k.crc_state(), CrcState::Found);
+    let crcs: BTreeMap<&[u8], Option<u32>> = k.exports().map(|e| (e.name, e.crc)).collect();
+    let (mut modules, mut checked, mut foreign) = (0, 0, 0);
+    let mut wrong = Vec::new();
+    for entry in std::fs::read_dir(env("VMLINUXKIT_REAL_MODULES_DIR")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|x| x != "ko") {
+            continue;
+        }
+        let m = std::fs::read(&path).unwrap();
+        let Some(v) = sections(&m).into_iter().find(|s| s.0 == "__versions") else {
+            continue;
+        };
+        modules += 1;
+        // `struct modversion_info`: an `unsigned long` CRC and a 56-byte name, on a 64-bit little-endian kernel.
+        for rec in m[v.1..v.1 + v.2].chunks_exact(64) {
+            let crc = u64::from_le_bytes(rec[..8].try_into().unwrap());
+            let name = rec[8..].split(|&b| b == 0).next().unwrap();
+            match crcs.get(name) {
+                None => foreign += 1,
+                Some(c) if *c == u32::try_from(crc).ok() => checked += 1,
+                Some(c) => wrong.push((String::from_utf8_lossy(name).into_owned(), crc, *c)),
+            }
+        }
+    }
+    println!("{modules} modules: {checked} CRCs equal, {foreign} names not exported by the kernel");
+    assert!(modules > 0 && checked > 0);
+    assert!(wrong.is_empty(), "{} CRCs differ: {wrong:?}", wrong.len());
+}
+
+/// The export table and kallsyms are two structures the search finds on its own: every export's name must be a
+/// kallsyms symbol at the address the export table gives. No `System.map` is needed, and neither is a ground truth.
+#[test]
+#[ignore = "kallsyms.layout-order and ksymtab.real cross-check: set VMLINUXKIT_REAL_VMLINUX"]
+fn ksymtab_real_agrees_with_kallsyms() {
+    let d = std::fs::read(env("VMLINUXKIT_REAL_VMLINUX")).unwrap();
+    let k = search(&d).unwrap();
+    let ks = vmlinuxkit::Kallsyms::find(&d).expect("a kallsyms table");
+    let mut by_name: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
+    for s in ks.symbols() {
+        by_name
+            .entry(s.name.to_string())
+            .or_default()
+            .insert(s.address);
+    }
+    let (mut equal, mut absent, mut differ) = (0, 0, Vec::new());
+    for e in k.exports() {
+        let name = String::from_utf8_lossy(e.name).into_owned();
+        match by_name.get(&name) {
+            None => absent += 1,
+            Some(a) if a.contains(&e.value) => equal += 1,
+            Some(_) => differ.push((name, e.value)),
+        }
+    }
+    println!(
+        "{equal} of {} exports are kallsyms symbols at the same address, {absent} absent",
+        k.len()
+    );
+    assert!(differ.is_empty(), "{} differ: {differ:?}", differ.len());
+    assert_eq!(equal + absent, k.len());
+    assert!(
+        equal * 10 > k.len() * 9,
+        "most exports are text or data symbols"
+    );
 }
 
 /// Names and addresses against the build's `System.map`. CRCs, GPL flags and namespaces have no record here.
