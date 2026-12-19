@@ -1,5 +1,5 @@
 //! Real non-x86 kernels (inputs R3 and R5 of `ROADMAP.md`): an arm64 EFI zboot `vmlinuz` and the `Image` inside
-//! it, a 32-bit ARM `zImage` and the kernel inside it, a RISC-V `Image.gz` and a LoongArch zboot, each with the
+//! it, a 32-bit ARM `zImage` and the kernel inside it, a RISC-V `Image.gz` and a `LoongArch` zboot, each with the
 //! `System.map` of its build. Every test is
 //! ignored and reads paths from environment variables; nothing here is committed. The payloads are inflated
 //! outside the crate (the crate carries no decompressor, owner decision D2) and the results passed in.
