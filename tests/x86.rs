@@ -314,6 +314,96 @@ fn x86_real() {
     }
 }
 
+/// The same real bzImage against `file(1)`, which reads the setup header on its own: `VMLINUXKIT_REAL_BZIMAGE_FILE` is
+/// the text of `file -b <image>` (file 5.x with the Linux kernel magic), made outside this crate.
+#[test]
+#[allow(clippy::many_single_char_names)]
+#[ignore = "x86.real: set VMLINUXKIT_REAL_BZIMAGE and VMLINUXKIT_REAL_BZIMAGE_FILE (the output of `file -b`)"]
+fn x86_real_file_tool() {
+    let data = std::fs::read(std::env::var("VMLINUXKIT_REAL_BZIMAGE").unwrap()).unwrap();
+    let text =
+        std::fs::read_to_string(std::env::var("VMLINUXKIT_REAL_BZIMAGE_FILE").unwrap()).unwrap();
+    let report = vmlinuxkit::identify(&data);
+    let s = report.x86.expect("setup header");
+    let num = |s: &str| {
+        let s = s.trim();
+        s.strip_prefix("0x").map_or_else(
+            || s.parse::<u64>().unwrap(),
+            |h| u64::from_str_radix(h, 16).unwrap(),
+        )
+    };
+    let after = |key: &str| -> &str {
+        let at = text.find(key).unwrap_or_else(|| panic!("{key} in {text}")) + key.len();
+        text[at..].split([',', ' ']).next().unwrap()
+    };
+    // version <string>, RO-rootFS
+    let v = text
+        .split_once("version ")
+        .unwrap()
+        .1
+        .split_once(", RO-rootFS")
+        .unwrap()
+        .0;
+    // file(1) stops reading the string at a limit of its own, so a longer string is compared by prefix.
+    let ours = s.version_string.unwrap();
+    assert!(ours.starts_with(v.as_bytes()), "{v}");
+    if ours.len() > v.len() {
+        eprintln!(
+            "file(1) shortened the version string by {} bytes",
+            ours.len() - v.len()
+        );
+    }
+    let (major, minor) = after("protocol ").split_once('.').unwrap();
+    assert_eq!(
+        s.protocol,
+        (u16::try_from(num(major)).unwrap() << 8) | u16::try_from(num(minor)).unwrap()
+    );
+    let sects = num(after("setup size 512*"));
+    assert_eq!(
+        u64::from(if s.setup_sects_raw == 0 {
+            4
+        } else {
+            s.setup_sects_raw
+        }),
+        sects
+    );
+    assert_eq!(u64::from(s.syssize.unwrap()), num(after("syssize ")));
+    // "from protected-mode code at offset 0x2cc 0x115d5e4 bytes ZST compressed"
+    let tail = text.split_once("protected-mode code at offset ").unwrap().1;
+    let mut w = tail.split_whitespace();
+    assert_eq!(u64::from(s.payload_offset.unwrap()), num(w.next().unwrap()));
+    assert_eq!(u64::from(s.payload_length.unwrap()), num(w.next().unwrap()));
+    let p = report.payload.unwrap();
+    let name = match p.format {
+        vmlinuxkit::PayloadFormat::Compressed(c) => format!("{c:?}"),
+        other => panic!("{other:?}"),
+    };
+    let tool = tail
+        .split_once(" bytes ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap();
+    let want = match name.as_str() {
+        "Zstd" => "ZST",
+        "Xz" => "XZ",
+        "Gzip" => "gzip",
+        "Lz4" => "LZ4",
+        "Bzip2" => "bzip2",
+        "Lzma" => "LZMA",
+        "Lzo" => "LZO",
+        n => n,
+    };
+    assert_eq!(tool, want);
+    if text.contains("handover offset ") {
+        assert_eq!(
+            u64::from(s.handover_offset.unwrap()),
+            num(after("handover offset "))
+        );
+    }
+}
+
 /// A bzImage with the loader bytes `type_of_loader`, `ext_loader_ver` (0x226) and `ext_loader_type` (0x227).
 fn with_loader(protocol: u16, t: u8, ver: u8, ext: u8) -> Vec<u8> {
     let mut img = Bz {

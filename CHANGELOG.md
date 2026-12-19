@@ -6,6 +6,9 @@ Fixed:
 
 - `--recover` on a raw 32-bit image that stores absolute kallsyms addresses (a 32-bit ARM `arch/arm/boot/Image`) searched the
   exports at base 0 with no room for `.bss`, so it found 924 of 10464 on Alpine's armv7 7.3.9 kernel. It now places the image at the table's `_text` and sizes memory to `_end`.
+- `PayloadScan` missed an `.lzma` stream whose Properties byte is not `0x5d` or whose dictionary is not a multiple of
+  16 MiB, which is what an OpenWrt MIPS kernel carries (lc 1, lp 2, pb 2, 8 MiB). It now also reports a 13-byte header
+  of that shape (`signature_len` 5).
 
 ## 0.2.2 (2026-12-19)
 
