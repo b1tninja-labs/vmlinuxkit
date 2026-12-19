@@ -374,6 +374,108 @@ fn payload_sniff_scan_real() {
     }
 }
 
+/// An `.lzma` stream whose Properties are not `0x5d` is found by shape: the header below is the first 13 bytes of
+/// python `lzma.compress(..., FORMAT_ALONE, filters=[LZMA1 lc 1 lp 2 pb 2 dict_size 0x800000])`, the properties an
+/// `OpenWrt` MIPS kernel uses (props 0x6d = (2 * 5 + 2) * 9 + 1, dictionary 8 MiB, unknown size).
+#[test]
+fn payload_sniff_scan_lzma_shape() {
+    let hdr = [
+        0x6d, 0x00, 0x00, 0x80, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    ];
+    let at = |h: &[u8], tail: usize| {
+        let mut img = vec![0x55u8; 64];
+        img.extend_from_slice(h);
+        img.extend(std::iter::repeat_n(0u8, tail));
+        scan_all(&img)
+    };
+    let got = at(&hdr, 8);
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        (got[0].offset, got[0].format, got[0].header_ok),
+        (64, Compression::Lzma, Some(true))
+    );
+    // 2^n + 2^(n-1) is also a shape the format names (12 MiB).
+    let mut h = hdr;
+    h[1..5].copy_from_slice(&0x00c0_0000u32.to_le_bytes());
+    assert_eq!(at(&h, 8).len(), 1);
+    // Each condition on its own: Properties above 224, a dictionary below 2^16, one that is not 2^n or 2^n + 2^(n-1),
+    // zero, and a header cut short.
+    let mut h = hdr;
+    h[0] = 225;
+    assert_eq!(at(&h, 8), []);
+    for dict in [0x8000u32, 0x0090_0000, 0, 0x0080_0001, u32::MAX] {
+        let mut h = hdr;
+        h[1..5].copy_from_slice(&dict.to_le_bytes());
+        assert!(at(&h, 8).is_empty(), "{dict:#x}");
+    }
+    assert_eq!(at(&hdr[..12], 0), []);
+    assert_eq!(at(&hdr, 0).len(), 1);
+}
+
+/// The scan on a kernel that is not an x86 bzImage with a header-located payload (an ARM `zImage`, a stub whose header
+/// is not trusted): the caller names the stream. `VMLINUXKIT_REAL_SCAN_IMAGE` is the image, `_OFFSET` the offset of the
+/// stream that an external decoder (`xz`, python `lzma`, `bz2`, `lzop`) inflated, `_FORMAT` one of `gzip xz lzma bzip2 lzo
+/// lz4 zstd`, `_LEN` the length it produced, and optionally `_END`, the offset where that decoder stopped consuming input.
+/// The scan must report that offset with that format; with `_END` the xz stream between the two offsets must parse and
+/// the four bytes at `_END` (the size the build appends, the last word of the stream for an ARM `zImage`) must equal
+/// `_LEN`; an lzma header that states a size must state `_LEN`.
+#[test]
+#[ignore = "payload.sniff-scan real leg: set VMLINUXKIT_REAL_SCAN_IMAGE, _OFFSET, _FORMAT, _LEN (and _END)"]
+fn payload_sniff_scan_real_stream() {
+    let var = |n: &str| std::env::var(format!("VMLINUXKIT_REAL_SCAN_{n}")).expect(n);
+    let data = std::fs::read(var("IMAGE")).unwrap();
+    let offset: usize = var("OFFSET").parse().unwrap();
+    let end: Option<usize> = std::env::var("VMLINUXKIT_REAL_SCAN_END")
+        .ok()
+        .map(|s| s.parse().unwrap());
+    let len: u64 = var("LEN").parse().unwrap();
+    let fmt = match var("FORMAT").as_str() {
+        "gzip" => Compression::Gzip,
+        "xz" => Compression::Xz,
+        "lzma" => Compression::Lzma,
+        "bzip2" => Compression::Bzip2,
+        "lzo" => Compression::Lzo,
+        "lz4" => Compression::Lz4,
+        "zstd" => Compression::Zstd,
+        other => panic!("format {other}"),
+    };
+    let mut scan = PayloadScan::new(&data);
+    let all: Vec<Candidate> = scan.by_ref().collect();
+    let hit = all
+        .iter()
+        .find(|c| c.offset == offset)
+        .expect("the stream's offset is a candidate");
+    assert_eq!(hit.format, fmt);
+    assert_ne!(hit.header_ok, Some(false));
+    if let Some(end) = end {
+        if fmt == Compression::Xz {
+            let s = XzStream::parse(&data[offset..end]).expect("whole xz stream");
+            assert_eq!(s.header.check, s.footer.check);
+        }
+        assert_eq!(
+            arm_inflated_size(&data[offset..end + 4]),
+            Ok(u32::try_from(len).unwrap())
+        );
+    }
+    if fmt == Compression::Lzma {
+        // The `.lzma` header carries the inflated size when it is known.
+        let h = LzmaHeader::parse(&data[offset..]).unwrap();
+        eprintln!("lzma header: {h:?}");
+        if let Some(n) = h.uncompressed_size {
+            assert_eq!(n, len);
+        }
+    }
+    eprintln!(
+        "{} candidates, capped {}, {} with a failed header",
+        all.len(),
+        scan.capped(),
+        all.iter().filter(|c| c.header_ok == Some(false)).count()
+    );
+    for c in all.iter().take(20) {
+        eprintln!("  {c:?}");
+    }
+}
+
 /// A gzip member with every optional part, emitted independently with Python's `zlib` (header typed
 /// from RFC 1952 section 2.3, DEFLATE body and trailer from `zlib`): FLG 0x1e (FHCRC, FEXTRA, FNAME,
 /// FCOMMENT), MTIME 0x12345678, XFL 2, OS 3, one empty "Ab" subfield, the name "k.bin", the comment

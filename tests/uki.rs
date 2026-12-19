@@ -463,6 +463,95 @@ fn uki_hostile() {
     assert_eq!(Uki::parse(&c).unwrap_err(), Error::OutOfRange);
 }
 
+/// The sections of `objdump -h` output: (name, size, file offset) for each section line.
+fn objdump_sections(text: &str) -> Vec<(String, usize, usize)> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        // "  9 .linux        0119f968  000000014dfb1000  000000014dfb1000  0001a600  2**2"
+        if f.len() == 7 && f[0].parse::<usize>().is_ok() && f[6].starts_with("2**") {
+            let size = usize::from_str_radix(f[2], 16).unwrap();
+            let off = usize::from_str_radix(f[5], 16).unwrap();
+            out.push((f[1].to_string(), size, off));
+        }
+    }
+    out
+}
+
+/// `VMLINUXKIT_REAL_UKI` is a real UKI; `VMLINUXKIT_REAL_UKI_OBJDUMP` (optional) is the text of `objdump -h` on it, made
+/// outside this crate; `VMLINUXKIT_REAL_UKI_DIR` (optional) is a directory holding the files the UKI was built from
+/// (`uname` `osrel` `cmdline`, each the section's bytes, made outside this crate with `objcopy -O binary --only-section`).
 #[test]
-#[ignore = "uki.real: not built (M8); needs a real input from the owner"]
-fn uki_real() {}
+#[ignore = "uki.real: set VMLINUXKIT_REAL_UKI to a real UKI, VMLINUXKIT_REAL_UKI_OBJDUMP to its `objdump -h` text"]
+fn uki_real() {
+    let path = std::env::var("VMLINUXKIT_REAL_UKI").expect("VMLINUXKIT_REAL_UKI");
+    let d = std::fs::read(path).unwrap();
+    assert!(is_uki(&d));
+    let r = identify(&d);
+    assert_eq!(r.kind, Kind::Uki);
+    assert_eq!(r.issue, None);
+    let u = Uki::parse(&d).unwrap();
+    assert_eq!(u.profile_count(), 1);
+    let p = u.profile(0).unwrap();
+    for s in u.sections() {
+        eprintln!(
+            "{:2} {:10} kind {:?} off {:#x} len {:#x} (raw {:#x} virt {:#x})",
+            s.index,
+            String::from_utf8_lossy(s.name()),
+            s.kind,
+            s.file_offset,
+            s.data.len(),
+            s.header.size_of_raw_data,
+            s.header.virtual_size
+        );
+    }
+    if let Ok(text) = std::env::var("VMLINUXKIT_REAL_UKI_OBJDUMP") {
+        let want = objdump_sections(&std::fs::read_to_string(text).unwrap());
+        assert!(want.len() >= 5, "objdump text parsed");
+        let got: Vec<_> = u
+            .sections()
+            .map(|s| {
+                (
+                    String::from_utf8_lossy(s.name()).into_owned(),
+                    s.data.len(),
+                    s.file_offset,
+                )
+            })
+            .collect();
+        assert_eq!(got, want);
+    }
+    // The text sections and the inner kernel.
+    let uname = p.uname().expect(".uname");
+    let osrel = p.os_release().expect(".osrel");
+    assert!(osrel.get(b"PRETTY_NAME").is_some());
+    eprintln!(
+        "uname {:?} cmdline {:?} sbat lines {}",
+        uname.as_str(),
+        p.cmdline().and_then(vmlinuxkit::Text::as_str),
+        p.sbat().map_or(0, |s| s.lines().count())
+    );
+    let inner = p.inner().expect(".linux");
+    eprintln!(
+        "inner kind {:?} efi_stub {} x86 version {:?}",
+        inner.kind,
+        inner.efi_stub.is_some(),
+        inner
+            .x86
+            .and_then(|x| x.version_string)
+            .map(String::from_utf8_lossy)
+    );
+    assert_eq!(inner.kind, Kind::X86Boot);
+    assert_eq!(p.uname_check(), UnameCheck::Match);
+    if let Ok(dir) = std::env::var("VMLINUXKIT_REAL_UKI_DIR") {
+        let dir = std::path::Path::new(&dir);
+        for (name, kind) in [
+            ("uname", SectionKind::Uname),
+            ("osrel", SectionKind::Osrel),
+            ("cmdline", SectionKind::Cmdline),
+            ("sbat", SectionKind::Sbat),
+        ] {
+            let want = std::fs::read(dir.join(name)).unwrap();
+            assert_eq!(p.bytes(kind).unwrap(), &want[..], "{name}");
+        }
+    }
+}

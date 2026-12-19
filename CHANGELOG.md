@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Fixed:
+
+- `PayloadScan` missed an `.lzma` stream whose Properties byte is not `0x5d` or whose dictionary is not a multiple of
+  16 MiB, which is what an OpenWrt MIPS kernel carries (lc 1, lp 2, pb 2, 8 MiB). It now also reports a 13-byte header
+  of that shape (`signature_len` 5).
+
 ## 0.2.2 (2026-12-19)
 
 Fixed:

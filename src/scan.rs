@@ -35,6 +35,31 @@ const SIGNATURES: [(&[u8], Compression); 7] = [
     (&[0x28, 0xb5, 0x2f, 0xfd], Compression::Zstd),
 ];
 
+/// Bytes of an `.lzma` header the shape check reads: the Properties byte and the Dictionary Size.
+const LZMA_SHAPE_LEN: usize = 5;
+
+/// An `.lzma` header whose Properties are not the usual `0x5d` (lc 3, lp 0, pb 2). The format has no magic number;
+/// what it does say (`lzma-file-format` 1.1.1 and 1.1.2) is that the Properties byte is at most 224 and that, for
+/// portability, the Dictionary Size is 2^n or 2^n + 2^(n-1), with LZMA Utils writing 2^16 to 2^25. Kernels built
+/// for other targets use other properties (an `OpenWrt` MIPS build was seen with lc 1, lp 2, pb 2 and an 8 MiB
+/// dictionary), and a dictionary that is not a multiple of 2^24 is not matched by the `5d 00 00 00` signature.
+/// This is a shape, not a signature: one position in about 10^8 matches by chance, and the scan reports it like any
+/// other candidate for the caller's decoder to decide.
+fn lzma_shape(rest: &[u8]) -> bool {
+    let (Some(&prop), Some(dict)) = (rest.first(), rest.get(1..LZMA_SHAPE_LEN)) else {
+        return false;
+    };
+    if rest.len() < LzmaHeader::LEN || prop > 224 {
+        return false;
+    }
+    let dict = u32::from_le_bytes([dict[0], dict[1], dict[2], dict[3]]);
+    if dict < 1 << 16 {
+        return false;
+    }
+    let n = dict.ilog2();
+    dict == 1 << n || dict == (1 << n) + (1 << (n - 1))
+}
+
 /// One place in the image where a stream signature matched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -108,6 +133,14 @@ impl<'a> PayloadScan<'a> {
                         header_ok,
                     });
                 }
+            }
+            if lzma_shape(rest) {
+                return Some(Candidate {
+                    offset: at,
+                    format: Compression::Lzma,
+                    signature_len: LZMA_SHAPE_LEN,
+                    header_ok: Some(true),
+                });
             }
         }
         None
