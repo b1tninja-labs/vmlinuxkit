@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.2 (2026-12-19)
+
 Fixed:
 
 - `Ksymtab::search` could leave the longest run out of the reported tables when five or more runs touch and the
