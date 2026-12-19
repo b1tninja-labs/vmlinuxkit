@@ -887,7 +887,9 @@ fn meta_ik_absent_real() {
 fn meta_ikheaders_real() {
     use std::io::Write;
     let d = real("VMLINUXKIT_REAL_IKHEADERS");
-    let tars = find_xz_streams(&d).filter(|s| {
+    let all: Vec<_> = find_xz_streams(&d).collect();
+    eprintln!("xz candidates: {all:?}");
+    let tars = all.into_iter().filter(|s| {
         let mut child = std::process::Command::new("xz")
             .arg("-dc")
             .stdin(std::process::Stdio::piped())

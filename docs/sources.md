@@ -393,6 +393,12 @@ copied.
   the names at the `System.map` address of `init_uts_ns`. Tiny Core 6.18.35 and WSL2 hold the placeholder (`# SMP ...`)
   before the final one. The six-byte xz header magic alone occurs once in each of the three `vmlinux` files (no valid
   stream follows it).
+- **`meta.ikheaders`, real module** (read 2026-12-19, held outside the repository): the WSL2 6.6.87.2 `kheaders.ko`
+  (`/lib/modules/6.6.87.2-microsoft-standard-WSL2/kernel/kernel/`, uncompressed ELF, 4192400 bytes, read through
+  `wsl cat`). `find_xz_streams` reports one candidate, offset 273, length 4185332; python `lzma` inflates it (stream end
+  reached, no trailing bytes inside the range) to a 32788480-byte tar of 6788 entries, 2739 under `include/linux/`. A module
+  is not a kernel image: it shows the archive is a plain xz stream the finder bounds exactly, not that it is found among a
+  vmlinux's other data. The row stays open until an image with CONFIG_IKHEADERS=y is read.
 
 ## ksymtab re-verified
 
