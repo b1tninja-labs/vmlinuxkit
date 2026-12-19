@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+Fixed:
+
+- `Ksymtab` reads CRC slots of pointer width (an `unsigned long` up to v4.9; 8 bytes on a 64-bit kernel). Before, the
+  search reported `CrcState::Unrecognised` and no CRC on such a kernel.
+- `Ksymtab::stray_entries` no longer counts a run of pairs of pointers into the names block whose first word is itself
+  a name string (a `.rodata` table of Linux 4.4), which no export can be.
+
 ## 0.2.2 (2026-12-19)
 
 Fixed:
