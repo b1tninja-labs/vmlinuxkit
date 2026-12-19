@@ -1,0 +1,430 @@
+//! Real non-x86 kernels (inputs R3 and R5 of `ROADMAP.md`): an arm64 EFI zboot `vmlinuz` and the `Image` inside
+//! it, a 32-bit ARM `zImage` and the kernel inside it, a RISC-V `Image.gz` and a LoongArch zboot, each with the
+//! `System.map` of its build. Every test is
+//! ignored and reads paths from environment variables; nothing here is committed. The payloads are inflated
+//! outside the crate (the crate carries no decompressor, owner decision D2) and the results passed in.
+
+#![allow(clippy::many_single_char_names, clippy::type_complexity)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use vmlinuxkit::{
+    AddressEncoding, Arch, ArmEra, BaseMethod, Compression, DEFAULT_BASES, Endian, GzipMember,
+    Kallsyms, KernelBase, Kind, KsymImage, Ksymtab, LoongArchHeader, Mapping, PageSize,
+    PayloadScan, ZbootHeader, arm_inflated_size, crc32, find_banner, identify,
+};
+
+fn read(var: &str) -> Vec<u8> {
+    let path = std::env::var_os(var).unwrap_or_else(|| panic!("set {var}"));
+    std::fs::read(path).unwrap_or_else(|e| panic!("read {var}: {e}"))
+}
+
+/// `(address, type letter, name)` of every `System.map` line.
+fn map_lines(var: &str) -> Vec<(u64, u8, String)> {
+    let path = std::env::var_os(var).unwrap_or_else(|| panic!("set {var}"));
+    let text = std::fs::read_to_string(path).expect("read System.map");
+    text.lines()
+        .filter_map(|line| {
+            let mut f = line.split_whitespace();
+            let addr = u64::from_str_radix(f.next()?, 16).ok()?;
+            let kind = f.next()?.bytes().next()?;
+            Some((addr, kind, f.next()?.to_string()))
+        })
+        .collect()
+}
+
+fn sym(map: &[(u64, u8, String)], name: &str) -> u64 {
+    map.iter()
+        .find(|(_, _, n)| n == name)
+        .unwrap_or_else(|| panic!("{name} in System.map"))
+        .0
+}
+
+/// The kallsyms of a raw image, placed at `_text`, must equal `System.map` less what the generator drops
+/// (types `u`, `n` and absolute symbols). Returns how many symbols matched.
+fn check_against_map(image: &[u8], map: &[(u64, u8, String)]) -> usize {
+    check_against_map_at(image, map, sym(map, "_text"), None)
+}
+
+/// As [`check_against_map`] with the address of the image's first byte. With `Some(must)` (a kernel built
+/// without `KALLSYMS_ALL`, which drops data and the head code) the recovered set need not equal the map's: every
+/// recovered symbol must still be a line of the map, and every line `must` accepts must be recovered.
+fn check_against_map_at(
+    image: &[u8],
+    map: &[(u64, u8, String)],
+    text: u64,
+    must: Option<&dyn Fn(&(u64, u8, String)) -> bool>,
+) -> usize {
+    let mut all: Vec<(u64, u8, String)> = map
+        .iter()
+        .filter(|(_, k, _)| !matches!(k, b'u' | b'n' | b'A' | b'a'))
+        .cloned()
+        .collect();
+    // Without a base the addresses of a v7.0 table are image offsets.
+    let k = Kallsyms::find(image).expect("a table");
+    println!("without a base: {:?}", k.evidence());
+    let k = Kallsyms::find_with_base(image, text).expect("a table with a base");
+    println!("{} symbols, {:?}", k.len(), k.evidence());
+    let mut got: Vec<(u64, u8, String)> = k
+        .symbols()
+        .map(|s| (s.address, u8::try_from(s.kind).unwrap(), s.name.to_string()))
+        .collect();
+    got.sort();
+    all.sort();
+    let want: Vec<_> = all
+        .iter()
+        .filter(|s| must.is_none_or(|m| m(s)))
+        .cloned()
+        .collect();
+    let missing: Vec<_> = want
+        .iter()
+        .filter(|s| got.binary_search(s).is_err())
+        .take(5)
+        .collect();
+    let extra: Vec<_> = got
+        .iter()
+        .filter(|s| all.binary_search(s).is_err())
+        .take(5)
+        .collect();
+    println!(
+        "System.map {} lines, {} must be recovered; recovered {}; missing {missing:?}; extra {extra:?}",
+        map.len(),
+        want.len(),
+        got.len()
+    );
+    assert!(missing.is_empty() && extra.is_empty());
+    if must.is_none() {
+        assert_eq!(got, all);
+    }
+    got.len()
+}
+
+/// The exports found in a raw image must be the `__ksymtab_*` symbols of the map: same entry address, same
+/// name, and a value equal to the symbol of that name. Returns the count.
+fn check_exports(image: &KsymImage<'_>, map: &[(u64, u8, String)]) -> usize {
+    let mut symbols: BTreeMap<&str, BTreeSet<u64>> = BTreeMap::new();
+    for (a, _, n) in map {
+        symbols.entry(n.as_str()).or_default().insert(*a);
+    }
+    let want: BTreeSet<(u64, &str)> = symbols
+        .iter()
+        .filter_map(|(n, a)| Some((n.strip_prefix("__ksymtab_")?, a)))
+        .filter(|(n, _)| !n.is_empty())
+        .flat_map(|(n, a)| a.iter().map(move |&a| (a, n)))
+        .collect();
+    let k = Ksymtab::search(image).expect("exports");
+    println!(
+        "{:?} {} exports, tables {:?}, crc {:?}",
+        k.layout(),
+        k.len(),
+        k.tables(),
+        k.crc_state()
+    );
+    let got: BTreeSet<(u64, &str)> = k
+        .exports()
+        .map(|e| (e.entry, std::str::from_utf8(e.name).unwrap()))
+        .collect();
+    assert_eq!(got.len(), k.len());
+    assert_eq!(got.len(), want.len());
+    assert!(got == want, "entry address and name sets differ");
+    let wrong = k
+        .exports()
+        .filter(|e| {
+            let n = std::str::from_utf8(e.name).unwrap();
+            !symbols.get(n).is_some_and(|a| a.contains(&e.value))
+        })
+        .count();
+    assert_eq!(wrong, 0, "values that differ from the symbol of the name");
+    let at = |n: &str| symbols.get(n).and_then(|a| a.iter().next().copied());
+    assert_eq!(k.tables()[0].vaddr, at("__start___ksymtab").unwrap());
+    got.len()
+}
+
+/// `VMLINUXKIT_REAL_ARM64_ZBOOT` (the EFI zboot `vmlinuz`), `VMLINUXKIT_REAL_ARM64_IMAGE` (the `Image` its gzip
+/// payload inflates to, made with gzip or python outside the crate) and `VMLINUXKIT_REAL_ARM64_MAP`.
+#[test]
+#[ignore = "ident.real, vmlinux.base, kallsyms.* on arm64: set VMLINUXKIT_REAL_ARM64_ZBOOT, _IMAGE and _MAP"]
+fn arm64_real() {
+    let zboot = read("VMLINUXKIT_REAL_ARM64_ZBOOT");
+    let image = read("VMLINUXKIT_REAL_ARM64_IMAGE");
+    let map = map_lines("VMLINUXKIT_REAL_ARM64_MAP");
+
+    // The EFI zboot wrapper.
+    let r = identify(&zboot);
+    assert_eq!(r.kind, Kind::Zboot);
+    assert_eq!(r.issue, None);
+    assert_eq!(
+        (r.arch, r.bits, r.endian),
+        (Some(Arch::Arm64), Some(64), Some(Endian::Little))
+    );
+    assert!(r.efi_stub.is_some());
+    let z = ZbootHeader::parse(&zboot).expect("zboot header");
+    assert_eq!(z.compression(), Some(Compression::Gzip));
+    assert!(z.linux_pe_magic);
+    let payload = z.payload(&zboot).expect("payload range");
+    let member = GzipMember::parse(payload).expect("one gzip member exactly");
+    // The caller inflated it; the stream's own trailer agrees with the result.
+    assert!(member.trailer.verify(&image), "gzip CRC-32 and ISIZE");
+    assert_eq!(
+        z.uncompressed_size(&zboot),
+        Ok(u32::try_from(image.len()).unwrap())
+    );
+    assert_eq!(
+        r.payload.map(|p| (p.offset, p.length)),
+        Some((
+            payload.as_ptr() as usize - zboot.as_ptr() as usize,
+            payload.len()
+        ))
+    );
+
+    // The Image.
+    let r = identify(&image);
+    assert_eq!(r.kind, Kind::Arm64Image);
+    assert_eq!(r.issue, None);
+    assert_eq!(
+        (r.arch, r.bits, r.endian),
+        (Some(Arch::Arm64), Some(64), Some(Endian::Little))
+    );
+    let h = r.arm64.expect("arm64 header");
+    assert_eq!(h.page_size, PageSize::K4);
+    assert!(!h.big_endian);
+    let text = sym(&map, "_text");
+    let end = sym(&map, "_end");
+    assert_eq!(h.image_size, end - text, "image_size is _end - _text");
+    assert_eq!(h.text_offset, 0);
+    assert_eq!(h.image_size, image.len() as u64);
+    assert!(h.efi_image(&image).expect("pe").is_some());
+
+    // vmlinux.base: a v7 raw image stores no base; the documented default is the one the map has.
+    assert_eq!(KernelBase::find(&image), None);
+    let want = DEFAULT_BASES
+        .iter()
+        .find(|d| d.arch == Arch::Arm64 && d.since == Some((6, 5)) && d.until.is_none())
+        .expect("the v6.5 arm64 default");
+    assert_eq!(want.vaddr, text);
+
+    // kallsyms against the map.
+    let n = check_against_map(&image, &map);
+    println!("{n} symbols equal System.map");
+    let flat = KsymImage::flat(&image, text, h.image_size, 64, Endian::Little, Some(183)).unwrap();
+    println!("{} exports equal the map", check_exports(&flat, &map));
+    let k = Kallsyms::find(&image).unwrap();
+    assert_eq!(k.evidence().mapping, Mapping::ImageRelative);
+    assert_eq!(k.evidence().endian, Endian::Little);
+    assert_eq!(k.evidence().pointer_bytes, 8);
+    assert_eq!(KernelBase::from_symbols(&k), None);
+    let b = find_banner(&image).expect("banner");
+    println!("{}", String::from_utf8_lossy(b.release));
+    assert_eq!(
+        b.release,
+        "7.3.9-0-virt".as_bytes(),
+        "release of the Alpine aarch64 virt kernel"
+    );
+}
+
+/// `VMLINUXKIT_REAL_ARM_ZIMAGE`, `VMLINUXKIT_REAL_ARM_IMAGE` (the kernel its gzip stream inflates to) and
+/// `VMLINUXKIT_REAL_ARM_MAP`.
+#[test]
+#[ignore = "ident.real, arm.zimage.*, kallsyms.* on 32-bit ARM: set VMLINUXKIT_REAL_ARM_ZIMAGE, _IMAGE and _MAP"]
+fn arm_zimage_real() {
+    let z = read("VMLINUXKIT_REAL_ARM_ZIMAGE");
+    let image = read("VMLINUXKIT_REAL_ARM_IMAGE");
+    let map = map_lines("VMLINUXKIT_REAL_ARM_MAP");
+
+    let r = identify(&z);
+    assert_eq!(r.kind, Kind::ArmZImage);
+    assert_eq!(r.issue, None);
+    assert_eq!(
+        (r.arch, r.bits, r.endian),
+        (Some(Arch::Arm), Some(32), Some(Endian::Little))
+    );
+    let h = r.arm_zimage.expect("zImage header");
+    assert!(h.endian_flag_ok && h.marker_ok && !h.be8);
+    assert_eq!(h.start, 0);
+    assert_eq!(
+        h.size(),
+        Some(u32::try_from(z.len()).unwrap()),
+        "end - start is the file size"
+    );
+    assert_eq!(h.appended_dtb(&z), Ok(None));
+    let pe = vmlinuxkit::ArmZImage::efi_image(&z)
+        .expect("pe")
+        .expect("an EFI stub");
+    assert!(pe.sections().count() >= 2);
+    assert_eq!(h.era(), ArmEra::From4_15);
+
+    // The compressed kernel: the gzip candidate whose trailer is the inflated kernel's CRC and size.
+    let mut trailer = crc32(&image).to_le_bytes().to_vec();
+    trailer.extend_from_slice(&u32::try_from(image.len()).unwrap().to_le_bytes());
+    let at = z
+        .windows(8)
+        .position(|w| w == trailer)
+        .expect("trailer in the zImage");
+    let found: Vec<_> = PayloadScan::new(&z)
+        .filter(|c| c.format == Compression::Gzip && c.header_ok == Some(true) && c.offset < at)
+        .collect();
+    println!("gzip candidates: {found:?}, stream ends at {}", at + 8);
+    assert_eq!(found.len(), 1, "one gzip stream in the zImage");
+    let stream = &z[found[0].offset..at + 8];
+    let member = GzipMember::parse(stream).expect("one member");
+    assert!(member.trailer.verify(&image));
+    assert_eq!(
+        arm_inflated_size(stream),
+        Ok(u32::try_from(image.len()).unwrap())
+    );
+    assert!(
+        at + 8 < z.len(),
+        "the stream does not end at the end of the file"
+    );
+
+    // The inflated kernel.
+    let r = identify(&image);
+    println!("inflated kernel is {:?}", r.kind);
+    let text = sym(&map, "_text");
+    assert_eq!(text, 0x8000_8000);
+    assert!(
+        image.len() as u64 <= sym(&map, "_end") - text,
+        "the file is _text to _edata, bss follows"
+    );
+    // The table stores absolute addresses (no CONFIG_KALLSYMS_BASE_RELATIVE on this build), so a raw image
+    // carries its own base.
+    let b = KernelBase::find(&image).expect("a stored base");
+    assert_eq!(
+        (b.vaddr, b.bits, b.method),
+        (text, 32, BaseMethod::SymbolText)
+    );
+    let n = check_against_map(&image, &map);
+    println!("{n} symbols equal System.map");
+    let flat = KsymImage::flat(
+        &image,
+        text,
+        sym(&map, "_end") - text,
+        32,
+        Endian::Little,
+        Some(40),
+    )
+    .unwrap();
+    println!("{} exports equal the map", check_exports(&flat, &map));
+    let k = Kallsyms::find(&image).unwrap();
+    assert_eq!(k.evidence().mapping, Mapping::Stored);
+    assert_eq!(k.evidence().encoding, AddressEncoding::Absolute32);
+    assert_eq!(k.evidence().endian, Endian::Little);
+    assert_eq!(k.evidence().pointer_bytes, 4);
+    let b = find_banner(&image).expect("banner");
+    assert_eq!(b.release, "7.3.9-0-lts".as_bytes());
+}
+
+/// `VMLINUXKIT_REAL_RISCV_GZ` (the `Image.gz`, a gzip file Alpine calls `vmlinuz-lts`), `VMLINUXKIT_REAL_RISCV_IMAGE`
+/// (what gzip makes of it) and `VMLINUXKIT_REAL_RISCV_MAP`. The kernel is built without `KALLSYMS_ALL`.
+#[test]
+#[ignore = "ident.real, kallsyms.* on RISC-V: set VMLINUXKIT_REAL_RISCV_GZ, _IMAGE and _MAP"]
+fn riscv_real() {
+    let gz = read("VMLINUXKIT_REAL_RISCV_GZ");
+    let image = read("VMLINUXKIT_REAL_RISCV_IMAGE");
+    let map = map_lines("VMLINUXKIT_REAL_RISCV_MAP");
+    let r = identify(&gz);
+    assert_eq!(r.kind, Kind::Compressed(Compression::Gzip));
+    let member = GzipMember::parse(&gz).expect("one member");
+    assert!(member.trailer.verify(&image));
+
+    let r = identify(&image);
+    assert_eq!(r.kind, Kind::RiscvImage);
+    assert_eq!(r.issue, None);
+    assert_eq!(
+        (r.arch, r.bits, r.endian),
+        (Some(Arch::RiscV), Some(64), Some(Endian::Little))
+    );
+    let h = r.riscv.expect("riscv header");
+    println!("{h:?}");
+    let start = sym(&map, "_start");
+    let text = sym(&map, "_text");
+    assert_eq!(
+        h.image_size,
+        sym(&map, "_end") - start,
+        "image_size is _end - _start"
+    );
+    assert!(h.image_size > image.len() as u64);
+    assert_eq!(h.text_offset, 0x20_0000);
+    assert_eq!(text - start, 0x2000);
+
+    // A v7.0 table has no base: its addresses are offsets from the first byte, which is `_start` here.
+    let k = Kallsyms::find(&image).unwrap();
+    assert_eq!(k.evidence().mapping, Mapping::ImageRelative);
+    assert_eq!(k.text_address(), Some(text - start));
+    assert_eq!(KernelBase::find(&image), None);
+    let (stext, etext) = (sym(&map, "_stext"), sym(&map, "_etext"));
+    let (sinit, einit) = (sym(&map, "_sinittext"), sym(&map, "_einittext"));
+    let in_text = |s: &(u64, u8, String)| {
+        b"TtWw".contains(&s.1) && ((stext..etext).contains(&s.0) || (sinit..einit).contains(&s.0))
+    };
+    let n = check_against_map_at(&image, &map, start, Some(&in_text));
+    println!("{n} text symbols equal System.map");
+    // The exports are absolute (riscv does not select place-relative export entries): they need the caller's
+    // base, which the image does not state.
+    let flat = KsymImage::flat(
+        &image,
+        start,
+        sym(&map, "_end") - start,
+        64,
+        Endian::Little,
+        Some(243),
+    )
+    .unwrap();
+    println!("{} exports equal the map", check_exports(&flat, &map));
+    let wrong = KsymImage::flat(&image, 0, 0, 64, Endian::Little, Some(243)).unwrap();
+    assert!(
+        Ksymtab::search(&wrong).is_err(),
+        "no base, no absolute exports"
+    );
+}
+
+/// `VMLINUXKIT_REAL_LOONGARCH_ZBOOT` (the EFI zboot `vmlinuz`), `VMLINUXKIT_REAL_LOONGARCH_IMAGE` (its gzip
+/// payload inflated outside the crate) and `VMLINUXKIT_REAL_LOONGARCH_MAP`.
+#[test]
+#[ignore = "ident.zboot, loongarch.header, kallsyms.* on LoongArch: set VMLINUXKIT_REAL_LOONGARCH_ZBOOT, _IMAGE and _MAP"]
+fn loongarch_real() {
+    let zboot = read("VMLINUXKIT_REAL_LOONGARCH_ZBOOT");
+    let image = read("VMLINUXKIT_REAL_LOONGARCH_IMAGE");
+    let map = map_lines("VMLINUXKIT_REAL_LOONGARCH_MAP");
+
+    let r = identify(&zboot);
+    assert_eq!(r.kind, Kind::Zboot);
+    assert_eq!(r.issue, None);
+    assert_eq!(
+        (r.arch, r.bits, r.endian),
+        (Some(Arch::LoongArch), Some(64), Some(Endian::Little))
+    );
+    let z = ZbootHeader::parse(&zboot).expect("zboot header");
+    assert_eq!(z.compression(), Some(Compression::Gzip));
+    assert!(z.linux_pe_magic);
+    let member = GzipMember::parse(z.payload(&zboot).unwrap()).expect("one member");
+    assert!(member.trailer.verify(&image));
+    assert_eq!(
+        z.uncompressed_size(&zboot),
+        Ok(u32::try_from(image.len()).unwrap())
+    );
+
+    // The inflated Image is a PE image with the LoongArch header words.
+    let r = identify(&image);
+    assert_eq!(r.kind, Kind::Pe);
+    assert_eq!(r.arch, Some(Arch::LoongArch));
+    let h = LoongArchHeader::parse(&image).expect("LoongArch header");
+    println!("{h:?}");
+    let text = sym(&map, "_text");
+    assert_eq!(
+        h.image_size,
+        sym(&map, "_end") - text,
+        "effective size is _end - _text"
+    );
+    assert_eq!(h.load_offset, text & 0xffff_ffff_ffff);
+
+    // The tables of a v7.0 kernel are place-relative; the image's first byte is `_text`.
+    let k = Kallsyms::find(&image).unwrap();
+    assert_eq!(k.evidence().mapping, Mapping::ImageRelative);
+    assert_eq!(k.text_address(), Some(0));
+    assert_eq!(KernelBase::find(&image), None);
+    let n = check_against_map(&image, &map);
+    println!("{n} symbols equal System.map");
+    let flat = KsymImage::flat(&image, text, h.image_size, 64, Endian::Little, Some(258)).unwrap();
+    println!("{} exports equal the map", check_exports(&flat, &map));
+}

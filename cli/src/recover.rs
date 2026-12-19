@@ -103,7 +103,22 @@ fn exports<'a>(
         .or_else(|| evidence.map(|e| e.endian))
         .ok_or(NoExports::Unknown)?;
     let memory = r.arm64.as_ref().map_or(0, |a| a.image_size);
-    let image = KsymImage::flat(data, 0, memory, bits, endian, machine(r.arch, bits))
+    // A table that stores absolute addresses (a 32-bit ARM kernel) says where the image is linked; absolute
+    // export entries need that base. Place-relative tables do not depend on it.
+    let base = kallsyms
+        .filter(|k| k.evidence().mapping == Mapping::Stored)
+        .and_then(Kallsyms::text_address)
+        .unwrap_or(0);
+    // Exported variables can live in `.bss`, past the file's bytes; `_end` says how far memory goes.
+    let memory = if base != 0 {
+        kallsyms
+            .and_then(|k| k.lookup(b"_end"))
+            .and_then(|s| s.address.checked_sub(base))
+            .map_or(memory, |m| m.max(memory))
+    } else {
+        memory
+    };
+    let image = KsymImage::flat(data, base, memory, bits, endian, machine(r.arch, bits))
         .map_err(NoExports::Failed)?;
     let table = Ksymtab::search(&image).map_err(NoExports::Failed)?;
     Ok(Exports {

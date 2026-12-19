@@ -662,3 +662,72 @@ Searched read-only, nothing downloaded: both WSL distros (`archlinux`, `docker-d
 - **Android emulator x86-64 kernels** (`%LOCALAPPDATA%\Android\Sdk\system-images\android-34\google_apis_playstore\x86_64\kernel-ranchu`, 17374688 bytes, SHA-256 `b1e5cd84...4df`; and `android-36.1\...\kernel-ranchu`, 22635520 bytes, SHA-256 `8e673c5d...6a5`). Files in the SDK's own layout, not distribution kernels. x86 bzImage, protocol 2.15; version strings `6.1.23-android14-4-00257-g7e35917775b8-ab9964412` and `6.12.38-android16-5-gbb9513914902-ab13996879`; **lz4 legacy-frame payload** at 17120 and 17092, decompressed with `lz4 -d` from the Arch WSL distro (nothing installed) to ELF `vmlinux` files of 46496408 and 53079768 bytes, equal to the four size bytes the build appended (SHA-256 `e74cc5c5...323` and `b1fdc470...ed6`). Both have section headers but no `.symtab`; `CONFIG_IKCONFIG=y`, `MODVERSIONS=y`, `KALLSYMS_ALL=y`, `KERNEL_LZ4=y`, Android clang 17 and 19 (the tables' own `kallsyms_*` names are not in the 6.1 table). `--recover`: kallsyms 162917 symbols (6.1: addresses first, base-relative percpu, no name index) and 202934 (6.12: count first, name index verified); exports 14615 (6353 + 8262) and 19455 (6549 + 12906), prel32 with namespace; uts and banner agree. The 6.1 image has `CONFIG_IKHEADERS=y`: the `meta.ikheaders` row's first kernel image. The 6.1 ramdisk (`ramdisk.img`, an lz4-compressed newc cpio) holds 8 virtio modules built with the kernel, whose `__versions` supply the CRC check of `ksymtab.kcrctab`; the 6.12 ramdisk holds none. `vmlinux_real` fails on both: it expects a Xen note, and these kernels have none.
 - **Docker Desktop LinuxKit kernel** (`C:\Program Files\Docker\Docker\resources\docker-desktop.iso`, 748873728 bytes, SHA-256 `2acd05d1...a81a`, equal to the `.sha256` file beside it; member `boot/kernel` extracted with 7-Zip, 18637824 bytes, SHA-256 `603d6d43...649`). x86 bzImage, protocol 2.15, `6.12.76-linuxkit (root@buildkitsandbox) #1 SMP PREEMPT_DYNAMIC Sun Mar  8 14:43:46 UTC 2026`, EFI handover entries, PE sections `.setup .compat .text .data`, gzip payload at 21188 inflating (python `zlib`) to a 56835080-byte ELF (SHA-256 `3c122901...c396`). `CONFIG_KALLSYMS_ALL` is **not set**: kallsyms holds 150789 text symbols (count first, name index verified) and no data symbol, so `linux_banner` and `init_uts_ns` are not in it and `kallsyms_real_self_check` fails on its `expect("linux_banner")` (a limit of that test, not of the search); 10555 of the 11353 exports are kallsyms symbols at the same address and the other 798 are data symbols. `CONFIG_IKCONFIG=y`, `IKHEADERS` not set, gzip kernel. Seven `.ko` of `usr/lib/modules/6.12.76-linuxkit` (vsock family) give 299 CRC records equal to the recovered table.
 - What these do not give: a `System.map` or `Module.symvers` (so `kallsyms.system-map` and `ksymtab.real` stay open), an arm64/arm/RISC-V/UKI/uImage/FIT kernel, or an xz or bzip2 payload.
+
+## Real non-x86 kernels (2026-12-19)
+
+Inputs R3 and R5 in part, and the first real kernels of RISC-V and LoongArch. Every file came from the official Alpine
+mirror `dl-cdn.alpinelinux.org`, one at a time, into directories under `D:\temp\claude\vmk-arm`, never executed or
+mounted and never added to the repository. Nothing was signature-checked (the mirror's `.asc` files were not fetched),
+so each hash below is the hash of what arrived. Payloads were inflated with Python `zlib` and `gzip` outside the crate
+(the crate carries no decompressor, D2). The ground truth is the `System.map` that Alpine ships beside each kernel.
+
+| Artifact | Source path | Size | SHA-256 (start...end) |
+|---|---|---|---|
+| aarch64 7.3.9-0-virt `vmlinuz-virt` | `latest-stable/releases/aarch64/netboot/` | 11076096 | `76c75d9e...e85a` |
+| aarch64 `System.map-7.3.9-0-virt` (and `config-7.3.9-0-virt`) | same | 4486940 | `c68b9e85...2be8` |
+| armv7 7.3.9-0-lts `vmlinuz-lts` | `latest-stable/releases/armv7/netboot/` | 10613248 | `26cead8d...a80b` |
+| armv7 `System.map-7.3.9-0-lts` (and config) | same | 4000786 | `fab8fd7b...04b9` |
+| riscv64 `linux-lts-7.3.10-r0.apk` (boot files extracted with `tar`) | `v3.25/main/riscv64/` | 60706216 | `2ea8b10a...12bd` |
+| riscv64 `boot/vmlinuz-lts` and `boot/System.map-7.3.10-0-lts` | in the apk | 10352536, 4672197 | `872bccf2...0d09`, `5cf362d9...7879` |
+| loongarch64 `linux-lts-7.3.10-r0.apk` | `v3.25/main/loongarch64/` | 63950345 | `1cc6974c...24e6` |
+| loongarch64 `boot/vmlinuz-lts` and `boot/System.map-7.3.10-0-lts` | in the apk | 9953792, 3327044 | `2574df3a...b2fc`, `779c7258...73fc` |
+
+(A riscv64 `alpine-uboot` tarball, 85741912 bytes, was fetched first in the hope of a kernel and deleted unread: it
+holds U-Boot, no kernel.)
+
+What each is, read with `file` 5.47 (Git for Windows) and by the crate:
+
+- **aarch64 `vmlinuz-virt`**: an EFI zboot file, gzip, `LINUX_PE_MAGIC` at 0x38, PE machine 0xaa64; payload offset
+  51976 and size 11016929 are exactly one gzip member (7191 bytes of file follow it) that inflates to a 38207488-byte
+  arm64 `Image`, equal to the uncompressed size the zboot header claims. `file`: "Linux kernel ARM64 EFI executable
+  gzip compressed zboot Image"; the `Image`: "ARM64 boot executable Image, little-endian, 4K pages". The crate
+  agrees: `image_size` 38207488 is `_end - _text` of the map, `text_offset` 0, 4K pages, little-endian, PE offset 0x40.
+  `CONFIG_RANDOMIZE_BASE` is off and `_text` is `0xffff800080000000`. v7.0 layout: place-relative, 102702 symbols,
+  image-relative addresses; with the caller's `_text` all 102702 equal the map; 10012 exports (12-byte prel32 with
+  namespace) equal the `__ksymtab_*` entries, names and values.
+- **armv7 `vmlinuz-lts`**: an EFI-stub zImage, `file`: "ARM boot executable zImage (kernel >=v4.15)
+  (little-endian)". The word at 0x24 is `18 28 6f 01`, little-endian 0x016f2818, **the zImage magic read on a real image**
+  (it was previously read only from kernel source and U-Boot); `0x04030201` and `0x45454545` follow at 0x30 and 0x34
+  and the table offset at 0x38; `start` is 0 and `end` is 10613248, the file size; `MZ` and `e_lfanew` 0x40 with machine
+  0x1c2. One gzip member at 65478 ends 3552 bytes before the end of the file; its last four bytes are the inflated size
+  28387872. The inflated kernel has no header and is `Unknown` to `identify`, as designed. `CONFIG_PAGE_OFFSET` is
+  `0x80000000`, `_text` is `0x80008000`. It stores **32-bit absolute addresses** (no `KALLSYMS_BASE_RELATIVE`, the
+  `Absolute32` encoding): 114036 symbols, all equal to the map (name, type, address), the base found from the table
+  equal to `_text`; 10464 exports (12-byte entries of absolute pointers with a namespace) equal the `__ksymtab_*`
+  entries once the memory size reaches `.bss` (`_end`), 924 only when it does not.
+- **riscv64 `vmlinuz-lts`**: a plain gzip file (`Image.gz`, no zboot: `CONFIG_EFI_ZBOOT` is off) inflating to a
+  31775744-byte `Image`, `file`: "RISC-V boot executable Image, little-endian". Header version 0.2, `text_offset`
+  0x200000, `image_size` 32329728 equal to `_end - _start` of the map, both `RISCV` and `RSC\x05` magics (the legacy
+  and the current one), PE machine 0x5064 at 0x40. `_text` is `0xffffffff80002000` and the image's first byte is
+  `_start`, `0xffffffff80000000`, so the table's image-relative `_text` is 0x2000. `CONFIG_KALLSYMS_ALL` is off:
+  47662 symbols, all lines of the map, and all 47591 text symbols of `_stext` to `_etext` and the init text among them;
+  `_start`, `pe_head_start` and the like (before `_stext`) are not in kallsyms. Exports: 11887 entries of 24 bytes
+  (absolute, with namespace) equal the map when the caller gives the base; `CONFIG_MODVERSIONS` is off, so no
+  `__kcrctab`.
+- **loongarch64 `vmlinuz-lts`**: an EFI zboot, gzip, PE machine 0x6264, `file`: "Linux kernel LoongArch64 EFI
+  executable gzip compressed zboot Image". It inflates to a 28180480-byte PE image (`file`: "PE32+ executable for EFI
+  (application), LoongArch 64-bit"), whose header words are `MZ`, entry 0xf24000 at 8, size 0x1ae0000 at 0x10, load
+  offset 0x200000 at 0x18, **`cd 23 82 81` (`LINUX_PE_MAGIC` 0x818223cd) at 0x38** and the PE offset 0x40 at 0x3C. Size is
+  `_end - _text` of the map and the load offset the low bits of `_text` (`0x9000000000200000`). The zboot header carries
+  the same magic at the same offset. 78837 symbols equal the map; 9994 exports (24-byte absolute) equal it with the
+  caller's base.
+
+Conflicts the first slice recorded: the ARM zImage magic is 0x016f2818 at 0x24 in a real zImage, as the kernel source
+read earlier says. The LoongArch `LINUX_PE_MAGIC` is at offset 0x38 (56) in real zboot and Image files, which agrees
+with the document (`booting.rst`, `res3`/magic at 56) and with `asm/image.h`; the 28 bytes of padding are the
+`padding_2` words from 0x20. Neither is a conflict any longer ("zboot and LoongArch headers" above settled it from
+source; this settles it on files).
+
+Not given by these files: an ELF `vmlinux` of any of them (the debug packages were not fetched), a `Module.symvers`
+(`MODVERSIONS` is on for aarch64, armv7 and loongarch64, so `__kcrctab` exists; CRCs were found, not compared), a
+big-endian image, an appended devicetree, or an older kallsyms generation (all four are the v7.0 layout).

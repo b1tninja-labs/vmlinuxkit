@@ -682,6 +682,42 @@ fn cli_recovery_real() {
     eprintln!("{symbols} symbols and {checked} exports agree with the map");
 }
 
+/// A raw kernel image (no ELF header, no boot header: a 32-bit ARM `arch/arm/boot/Image`, or an arm64 `Image`)
+/// and the `System.map` of its build: the symbol count and the export count equal the map's. The 32-bit ARM
+/// kernel stores absolute addresses, so its exports resolve only against the text address the symbol table
+/// gives and a memory size that reaches `.bss` (`_end`).
+#[test]
+#[ignore = "needs VMLINUXKIT_REAL_RAW_IMAGE and VMLINUXKIT_REAL_RAW_MAP"]
+fn cli_recovery_real_raw() {
+    let image = std::env::var("VMLINUXKIT_REAL_RAW_IMAGE").expect("VMLINUXKIT_REAL_RAW_IMAGE");
+    let map = std::env::var("VMLINUXKIT_REAL_RAW_MAP").expect("VMLINUXKIT_REAL_RAW_MAP");
+    let map = std::fs::read_to_string(map).unwrap();
+    let exports = map
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(2))
+        .filter(|n| n.strip_prefix("__ksymtab_").is_some_and(|r| !r.is_empty()))
+        .count();
+    let symbols = map
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            f.next()?;
+            Some(f.next()?.as_bytes()[0])
+        })
+        .filter(|k| !matches!(k, b'u' | b'n' | b'A' | b'a'))
+        .count();
+    let o = run(&["--text", "--recover", &image]);
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert!(
+        out.contains(&format!("kallsyms (heuristic): {symbols} symbols")),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("ksymtab (heuristic): {exports} exports")),
+        "{out}"
+    );
+}
+
 /// A 64-bit little-endian ELF with one PT_LOAD, one PT_NOTE holding a GNU build id and a `Linux` salt note,
 /// and a kernel banner in the file body.
 fn vmlinux_elf() -> Vec<u8> {

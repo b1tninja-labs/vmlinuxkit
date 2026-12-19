@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Fixed:
+
+- `--recover` on a raw 32-bit image that stores absolute kallsyms addresses (a 32-bit ARM `arch/arm/boot/Image`) searched the
+  exports at base 0 with no room for `.bss`, so it found 924 of 10464 on Alpine's armv7 7.3.9 kernel. It now places the image at the table's `_text` and sizes memory to `_end`.
+
 ## 0.2.2 (2026-12-19)
 
 Fixed:
