@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Fixed:
+
+- `Ksymtab::search` could leave the longest run out of the reported tables when five or more runs touch and the
+  longest is the fifth or later: it followed the chain back four steps from the longest and then forward four tables,
+  so the window could end before it. It now steps back at most three, and the longest is always reported.
+
 ## 0.2.1 (2026-12-13)
 
 Changes that alter behaviour since 0.2.0:

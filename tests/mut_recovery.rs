@@ -119,8 +119,8 @@ fn ksymtab_run_list_keeps_the_longest() {
     assert_eq!((k.tables()[0].offset, k.tables()[0].count), (last, 12));
 }
 
-/// At most four tables are reported. Touching runs are followed back from the longest for four steps and forward
-/// for four tables, whatever more there are.
+/// At most four tables are reported, and the longest is one of them: touching runs are followed back from the
+/// longest for three steps and forward for four tables, whatever more there are.
 #[test]
 fn ksymtab_chain_is_bounded() {
     let mut f = Flat::new();
@@ -141,7 +141,7 @@ fn ksymtab_chain_is_bounded() {
     }
     let k = f.search().unwrap();
     let got: Vec<usize> = k.tables().iter().map(|t| t.offset).collect();
-    assert_eq!(got, starts[1..5]);
+    assert_eq!(got, starts[2..6]);
 }
 
 /// A run stays in one block of strings. A run that starts in the second block is found, and one that crosses

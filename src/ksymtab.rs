@@ -665,7 +665,8 @@ fn chain(runs: &Runs, size: usize) -> ([Run; MAX_TABLES], usize) {
     while let Some(&p) = runs.all().iter().find(|p| touches(p, &first)) {
         first = p;
         steps += 1;
-        if steps >= MAX_TABLES {
+        // At most `MAX_TABLES - 1` back, so that `best` is inside the window that is reported.
+        if steps >= MAX_TABLES - 1 {
             break;
         }
     }
