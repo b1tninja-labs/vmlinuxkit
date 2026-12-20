@@ -1067,10 +1067,17 @@ fn kallsyms_real_self_check() {
             own += 1;
         }
     }
-    let banner = k.lookup(b"linux_banner").expect("linux_banner");
-    let at = offset_of(banner.address).expect("in a segment");
-    assert!(image[at..].starts_with(b"Linux version "));
-    println!("{own} of the tables' own symbols agree; linux_banner agrees");
+    // `linux_banner` is a symbol only where the kernel's own symbol table lists it; some (an Android or a Docker
+    // Desktop build) leave it out, and then only the claim that holds for every kernel is checked: the image
+    // carries the banner text.
+    if let Some(banner) = k.lookup(b"linux_banner") {
+        let at = offset_of(banner.address).expect("in a segment");
+        assert!(image[at..].starts_with(b"Linux version "));
+        println!("{own} of the tables' own symbols agree; linux_banner agrees");
+    } else {
+        println!("{own} of the tables' own symbols agree; linux_banner is not a symbol");
+        assert!(image.windows(14).any(|w| w == b"Linux version "));
+    }
     assert_eq!(k.text_address(), elf.link_base().map(|l| l.vaddr));
 }
 

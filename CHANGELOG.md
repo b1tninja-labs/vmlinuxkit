@@ -13,6 +13,8 @@ Fixed:
   search reported `CrcState::Unrecognised` and no CRC on such a kernel.
 - `Ksymtab::stray_entries` no longer counts a run of pairs of pointers into the names block whose first word is itself
   a name string (a `.rodata` table of Linux 4.4), which no export can be.
+- `Ksymtab::from_sections` read a table's CRC arrays at the first one's stride when the second was of the other width
+  (4 and 8 bytes a slot); a table whose arrays differ in width is now `Error::Malformed`.
 
 ## 0.2.2 (2026-12-19)
 

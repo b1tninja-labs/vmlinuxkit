@@ -864,3 +864,61 @@ fn cli_exports_of_an_unnamed_machine_are_not_place_relative() {
     assert_eq!(export_values(&out, &img, at), 0, "{out}");
     assert!(out.contains("machine-0x1234"), "{out}");
 }
+
+/// A raw 32-bit image (no header of any kind) of absolute-address export entries followed by a kallsyms table that
+/// stores absolute addresses: the exports resolve at the table's `_text`, and an exported variable in `.bss`, past
+/// the file's bytes, resolves because `_end` says how far memory goes. Mutant: `base != 0` as `base == 0` (the
+/// `_end` lookup taken for the wrong kind of table), which leaves the `.bss` export unresolved and the table with it.
+#[test]
+fn cli_raw_exports_use_the_text_address_and_end_of_a_stored_table() {
+    use ksymtab::{Crcs, Names, Shape, Split};
+    let img = ksymtab::build(ksymtab::Opts {
+        bits: 32,
+        shape: Shape::Abs2,
+        crcs: Crcs::None,
+        split: Split::One,
+        names: Names::Stripped,
+        machine: 40,
+        ..ksymtab::Opts::default()
+    });
+    let jiffies = img.syms.iter().find(|s| s.name == "jiffies").unwrap();
+    assert!(jiffies.value >= ksymtab::BASE32 + (img.bytes.len() - ksymtab::SEG) as u64);
+    let mut file = img.bytes[ksymtab::SEG..].to_vec();
+    while file.len() % 8 != 0 {
+        file.push(0);
+    }
+    let spec = kallsyms::Spec {
+        order: kallsyms::Order::AddressesFirst,
+        encoding: kallsyms::Encoding::Absolute32,
+        seqs: false,
+        pointer: 4,
+        elf: false,
+        base: ksymtab::BASE32,
+        ..kallsyms::Spec::v7()
+    };
+    let mut syms = kallsyms::symbols(300, ksymtab::BASE32, false);
+    for s in &mut syms {
+        s.name.truncate(100);
+    }
+    let end = syms.last().unwrap().addr + 0x1000;
+    assert!(end > jiffies.value);
+    syms.push(kallsyms::Sym {
+        addr: end,
+        kind: b'B',
+        name: "_end".into(),
+    });
+    file.extend_from_slice(&kallsyms::build(&spec, &syms).image);
+    let f = scratch("raw-arm-exports.bin", &file);
+    let out =
+        String::from_utf8(run(&["--recover", "--exports", f.to_str().unwrap()]).stdout).unwrap();
+    for s in &img.syms {
+        assert!(
+            out.contains(&format!(
+                "\"name\":\"{}\",\"value\":\"{:#x}\"",
+                s.name, s.value
+            )),
+            "{} in {out}",
+            s.name
+        );
+    }
+}

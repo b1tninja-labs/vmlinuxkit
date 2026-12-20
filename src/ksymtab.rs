@@ -933,15 +933,16 @@ impl<'a> Ksymtab<'a> {
                         } else {
                             4
                         };
-                        if stride == 8
-                            && count > 0
-                            && out.crc != CrcState::Absent
-                            && out.crc_stride != 8
-                        {
+                        // One width for the whole table: a second array of the other width would be read at the
+                        // first's stride. (A table is never empty here, as `Sections::read` drops empty spans.)
+                        let placed = out.tables().iter().any(|t| t.crc.is_some());
+                        if placed && c.size == stride * count && out.crc_stride != stride {
                             last_error = Error::Malformed;
                             continue 'layout;
                         }
-                        out.crc_stride = stride;
+                        if !placed {
+                            out.crc_stride = stride;
+                        }
                         let at = (c.size == stride * count)
                             .then(|| image.offset_of(c.vaddr))
                             .flatten()
