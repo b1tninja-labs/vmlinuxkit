@@ -319,7 +319,15 @@ fn entry<'a>(
         }
     };
     let (value_zero, value) = field(0)?;
-    if value_zero || !img.is_loaded(value) {
+    // The raw s390 kernels read before v7.0 (Alpine 5.10.180 and 6.1.175) hold zero in the value of some entries, of
+    // text and data alike (341 of 7895 at 6.1.175; the cause is not read from the kernel source). Such an entry
+    // stays one when the name resolves: the names are strictly sorted and lie in one string block, which is the
+    // evidence. A place-relative word is never zero.
+    if if value_zero {
+        layout.is_relative()
+    } else {
+        !img.is_loaded(value)
+    } {
         return None;
     }
     let (name_zero, name_at) = field(1)?;
@@ -515,6 +523,10 @@ fn run_length(
     budget: &mut Budget,
 ) -> Result<(usize, usize), Error> {
     let mut n = 0;
+    // A run begins and ends at an entry with a value: a zero value is accepted between such entries only (see
+    // `entry`). At the edge it is not told from what lies beside the table, or from a table read half an entry out
+    // of step, so those entries are left to `stray_entries`.
+    let mut valued = 0;
     let mut block = 0;
     let mut last: &[u8] = b"";
     let mut off = at;
@@ -524,7 +536,7 @@ fn run_length(
         budget.spend(1 + read)?;
         // The linker script sorts the entries by name, the names are unique and the loader relies on it
         // (`bsearch`).
-        let Some(e) = found.filter(|e| e.name > last) else {
+        let Some(e) = found.filter(|e| e.name > last && (n > 0 || e.value != 0)) else {
             break;
         };
         if let Some(blocks) = blocks {
@@ -535,9 +547,12 @@ fn run_length(
         }
         last = e.name;
         n += 1;
+        if e.value != 0 {
+            valued = n;
+        }
         off += size;
     }
-    Ok((n, block))
+    Ok((valued, block))
 }
 
 fn scan(

@@ -11,8 +11,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use vmlinuxkit::{
     AddressEncoding, Arch, ArmEra, BaseMethod, Compression, DEFAULT_BASES, Endian, GzipMember,
     Kallsyms, KernelBase, Kind, KsymImage, Ksymtab, LoongArchHeader, Mapping, PageSize,
-    PayloadScan, ZbootHeader, arm_inflated_size, crc32, find_banner, identify,
+    PayloadScan, Vmlinux, ZbootHeader, arm_inflated_size, crc32, find_banner, identify,
 };
+
+/// The labels of the tables themselves, which the generator leaves out of the table up to v6.3.
+const OWN_LABELS: [&str; 9] = [
+    "kallsyms_addresses",
+    "kallsyms_offsets",
+    "kallsyms_relative_base",
+    "kallsyms_num_syms",
+    "kallsyms_names",
+    "kallsyms_markers",
+    "kallsyms_token_table",
+    "kallsyms_token_index",
+    "kallsyms_seqs_of_names",
+];
 
 fn read(var: &str) -> Vec<u8> {
     let path = std::env::var_os(var).unwrap_or_else(|| panic!("set {var}"));
@@ -61,8 +74,11 @@ fn check_against_map_at(
         .cloned()
         .collect();
     // Without a base the addresses of a v7.0 table are image offsets.
-    let k = Kallsyms::find(image).expect("a table");
-    println!("without a base: {:?}", k.evidence());
+    // (A table of offsets from a stored `relative_base` that is zero in the file has no addresses without one.)
+    match Kallsyms::find(image) {
+        Ok(k) => println!("without a base: {:?}", k.evidence()),
+        Err(e) => println!("without a base: {e:?}"),
+    }
     let k = Kallsyms::find_with_base(image, text).expect("a table with a base");
     println!("{} symbols, {:?}", k.len(), k.evidence());
     let mut got: Vec<(u64, u8, String)> = k
@@ -102,6 +118,16 @@ fn check_against_map_at(
 /// The exports found in a raw image must be the `__ksymtab_*` symbols of the map: same entry address, same
 /// name, and a value equal to the symbol of that name. Returns the count.
 fn check_exports(image: &KsymImage<'_>, map: &[(u64, u8, String)]) -> usize {
+    check_exports_zero(image, map, false)
+}
+
+/// As [`check_exports`]; with `unrelocated` a value that is zero in the file (as in the s390 kernels before v7.0) is
+/// accepted, and counted and printed.
+fn check_exports_zero(
+    image: &KsymImage<'_>,
+    map: &[(u64, u8, String)],
+    unrelocated: bool,
+) -> usize {
     let mut symbols: BTreeMap<&str, BTreeSet<u64>> = BTreeMap::new();
     for (a, _, n) in map {
         symbols.entry(n.as_str()).or_default().insert(*a);
@@ -131,9 +157,13 @@ fn check_exports(image: &KsymImage<'_>, map: &[(u64, u8, String)]) -> usize {
         .exports()
         .filter(|e| {
             let n = std::str::from_utf8(e.name).unwrap();
-            !symbols.get(n).is_some_and(|a| a.contains(&e.value))
+            !(symbols.get(n).is_some_and(|a| a.contains(&e.value)) || unrelocated && e.value == 0)
         })
         .count();
+    println!(
+        "{} values are zero in the file",
+        k.exports().filter(|e| e.value == 0).count()
+    );
     assert_eq!(wrong, 0, "values that differ from the symbol of the name");
     let at = |n: &str| symbols.get(n).and_then(|a| a.iter().next().copied());
     assert_eq!(k.tables()[0].vaddr, at("__start___ksymtab").unwrap());
@@ -427,4 +457,170 @@ fn loongarch_real() {
     println!("{n} symbols equal System.map");
     let flat = KsymImage::flat(&image, text, h.image_size, 64, Endian::Little, Some(258)).unwrap();
     println!("{} exports equal the map", check_exports(&flat, &map));
+}
+
+/// The recovered exports against the build's `Module.symvers` (`vmlinux` lines: name, CRC, GPL flag, namespace).
+/// Returns how many lines matched; every difference is listed.
+fn check_symvers(image: &KsymImage<'_>, var: &str) -> usize {
+    let path = std::env::var_os(var).unwrap_or_else(|| panic!("set {var}"));
+    let text = std::fs::read_to_string(path).expect("read Module.symvers");
+    let mut want: BTreeMap<&str, (u32, bool, &str)> = BTreeMap::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() < 4 || f[2] != "vmlinux" {
+            continue;
+        }
+        let crc = u32::from_str_radix(f[0].trim_start_matches("0x"), 16).unwrap();
+        let gpl = match f[3] {
+            "EXPORT_SYMBOL" => false,
+            "EXPORT_SYMBOL_GPL" => true,
+            other => panic!("unknown export type {other}"),
+        };
+        assert!(
+            want.insert(f[1], (crc, gpl, f.get(4).copied().unwrap_or("")))
+                .is_none(),
+            "{line}"
+        );
+    }
+    let k = Ksymtab::search(image).expect("exports");
+    println!("crc {:?}", k.crc_state());
+    let mut got: BTreeMap<&str, (Option<u32>, Option<bool>, &str)> = BTreeMap::new();
+    for e in k.exports() {
+        let name = std::str::from_utf8(e.name).unwrap();
+        let ns = e.namespace.map_or("", |n| std::str::from_utf8(n).unwrap());
+        assert!(
+            got.insert(name, (e.crc, e.gpl_only, ns)).is_none(),
+            "{name} twice"
+        );
+    }
+    let mut problems: Vec<String> = Vec::new();
+    for (n, w) in &want {
+        match got.get(n) {
+            None => problems.push(format!("missing {n}")),
+            Some((crc, gpl, ns)) => {
+                if *crc != Some(w.0) || *gpl != Some(w.1) || *ns != w.2 {
+                    problems.push(format!("{n}: got {crc:x?} {gpl:?} {ns:?}, want {w:x?}"));
+                }
+            }
+        }
+    }
+    for n in got.keys().filter(|n| !want.contains_key(*n)) {
+        problems.push(format!("extra {n}"));
+    }
+    println!(
+        "{} exports, {} Module.symvers lines, {} problems",
+        got.len(),
+        want.len(),
+        problems.len()
+    );
+    assert!(
+        problems.is_empty(),
+        "first 20: {:#?}",
+        &problems[..problems.len().min(20)]
+    );
+    want.len()
+}
+
+/// Alpine 7.3.10 s390x (big-endian, 64-bit): `VMLINUXKIT_REAL_S390X_IMAGE` is the kernel the gzip stream of the
+/// `vmlinuz-lts` inflates to (a flat image loaded at `_text`), `_MAP` its `System.map`, `_SYMVERS` the
+/// `Module.symvers` of the `-dev` package and `_RELEASE` the release string (`7.3.10-0-lts`).
+#[test]
+#[ignore = "kallsyms.endian-width, kallsyms.system-map, ksymtab.layout, ksymtab.kcrctab on s390x: set VMLINUXKIT_REAL_S390X_IMAGE, _MAP and _SYMVERS"]
+fn s390x_real() {
+    let image = read("VMLINUXKIT_REAL_S390X_IMAGE");
+    let map = map_lines("VMLINUXKIT_REAL_S390X_MAP");
+    let text = sym(&map, "_text");
+    let k = Kallsyms::find_with_base(&image, text).expect("a table");
+    println!("{} symbols, {:?}", k.len(), k.evidence());
+    assert_eq!(k.evidence().endian, Endian::Big);
+    // v7.0 on the table is place-relative; before, offsets from `kallsyms_relative_base`, which the s390 kernels read
+    // store as zero in the file (the caller's base stands in for it).
+    if map.iter().any(|(_, _, n)| n == "kallsyms_relative_base") {
+        assert_eq!(k.evidence().encoding, AddressEncoding::BaseRelative);
+        assert_eq!(k.evidence().mapping, Mapping::CallerBase);
+        assert_eq!(k.evidence().relative_base, Some(0));
+        assert_eq!(k.evidence().pointer_bytes, 8);
+    } else {
+        // A raw place-relative table cannot tell 4 from 8 byte pointers; the caller's width decides.
+        assert_eq!(k.evidence().encoding, AddressEncoding::PlaceRelative);
+    }
+    // Up to v6.3 the generator leaves the tables' own labels out of the table (`is_ignored_symbol`, docs/sources.md).
+    let own = OWN_LABELS;
+    let table_map: Vec<_> = if map.iter().any(|(_, _, n)| n == "kallsyms_relative_base") {
+        map.iter()
+            .filter(|(_, _, n)| !own.contains(&n.as_str()))
+            .cloned()
+            .collect()
+    } else {
+        map.clone()
+    };
+    let n = check_against_map_at(&image, &table_map, text, None);
+    println!("{n} symbols equal System.map");
+    let flat = KsymImage::flat(
+        &image,
+        text,
+        sym(&map, "_end") - text,
+        64,
+        Endian::Big,
+        Some(22),
+    )
+    .unwrap();
+    // The s390 kernels before v7.0 hold zero in the value of some `__ksymtab` entries.
+    let unrelocated = map.iter().any(|(_, _, n)| n == "kallsyms_relative_base");
+    println!(
+        "{} exports equal the map",
+        check_exports_zero(&flat, &map, unrelocated)
+    );
+    println!(
+        "{} exports equal Module.symvers",
+        check_symvers(&flat, "VMLINUXKIT_REAL_S390X_SYMVERS")
+    );
+    let b = find_banner(&image).expect("banner");
+    let release =
+        std::env::var("VMLINUXKIT_REAL_S390X_RELEASE").expect("set VMLINUXKIT_REAL_S390X_RELEASE");
+    assert_eq!(b.release, release.as_bytes());
+}
+
+/// Debian 10 (buster) `4.19.0-21-4kc-malta`, MIPS32 big-endian, from the `linux-image` package (`boot/vmlinux-*`,
+/// an ELF file, and `boot/System.map-*`) and the `linux-headers` package (`Module.symvers`):
+/// `VMLINUXKIT_REAL_MIPS_VMLINUX`, `_MAP` and `_SYMVERS`. Built without `KALLSYMS_ALL`, so the table holds the text
+/// symbols of the map and nothing else.
+#[test]
+#[ignore = "ident.real, kallsyms.endian-width, kallsyms.system-map, ksymtab.*: set VMLINUXKIT_REAL_MIPS_VMLINUX, _MAP and _SYMVERS"]
+fn mips_be_real() {
+    let elf = read("VMLINUXKIT_REAL_MIPS_VMLINUX");
+    let map = map_lines("VMLINUXKIT_REAL_MIPS_MAP");
+    let r = identify(&elf);
+    assert_eq!(r.kind, Kind::Elf);
+    assert_eq!((r.bits, r.endian), (Some(32), Some(Endian::Big)));
+    let k = Kallsyms::find(&elf).expect("a table");
+    println!("{} symbols, {:?}", k.len(), k.evidence());
+    assert_eq!(k.evidence().endian, Endian::Big);
+    assert_eq!(k.evidence().pointer_bytes, 4);
+    assert_eq!(k.evidence().encoding, AddressEncoding::BaseRelative);
+    // The first symbol is `_stext`, 0x400 bytes above the stored `relative_base`, which is `_text`.
+    assert_eq!(k.evidence().relative_base, Some(sym(&map, "_text")));
+    assert_eq!(k.symbol(0).unwrap().address, sym(&map, "_stext"));
+    let (stext, etext) = (sym(&map, "_stext"), sym(&map, "_etext"));
+    let (sinit, einit) = (sym(&map, "_sinittext"), sym(&map, "_einittext"));
+    let in_text = |s: &(u64, u8, String)| {
+        b"TtWw".contains(&s.1) && ((stext..etext).contains(&s.0) || (sinit..einit).contains(&s.0))
+    };
+    // Up to v6.3 the generator leaves the tables' own labels out of the table.
+    let table_map: Vec<_> = map
+        .iter()
+        .filter(|(_, _, n)| !OWN_LABELS.contains(&n.as_str()))
+        .cloned()
+        .collect();
+    let n = check_against_map_at(&elf, &table_map, sym(&map, "_text"), Some(&in_text));
+    println!("{n} text symbols equal System.map");
+    let vm = Vmlinux::parse(&elf).unwrap();
+    let image = KsymImage::from_vmlinux(&elf, &vm).unwrap();
+    println!("{} exports equal the map", check_exports(&image, &map));
+    println!(
+        "{} exports equal Module.symvers",
+        check_symvers(&image, "VMLINUXKIT_REAL_MIPS_SYMVERS")
+    );
+    let b = find_banner(&elf).expect("banner");
+    assert_eq!(b.release, "4.19.0-21-4kc-malta".as_bytes());
 }

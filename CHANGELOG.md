@@ -13,6 +13,12 @@ Fixed:
   search reported `CrcState::Unrecognised` and no CRC on such a kernel.
 - `Ksymtab::stray_entries` no longer counts a run of pairs of pointers into the names block whose first word is itself
   a name string (a `.rodata` table of Linux 4.4), which no export can be.
+- `Kallsyms::find_with_base` reads a raw image whose `kallsyms_relative_base` word is zero (the s390 5.10 and 6.1
+  kernels of Alpine): the caller's base stands in for it. Before, `NoAddresses`.
+- `Kallsyms` accepts offsets whose first value is above `relative_base` (below 1 MiB), as a kernel built without
+  `KALLSYMS_ALL` has (Debian 4.19 MIPS32 big-endian: 0x400). Before, the table was refused.
+- `Ksymtab` keeps an absolute entry whose value is zero in the file (s390 before v7.0) when it lies between entries
+  with values; a table neither begins nor ends at one.
 
 ## 0.2.2 (2026-12-19)
 
