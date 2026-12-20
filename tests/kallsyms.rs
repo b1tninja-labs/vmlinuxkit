@@ -532,6 +532,100 @@ fn kallsyms_base_address() {
     assert_eq!(k.text_address(), Some(text));
 }
 
+/// The raw image of an s390 kernel before v7.0 stores `kallsyms_relative_base` as zero (Alpine 5.10.180 and 6.1.175
+/// s390x: the offsets are from the first byte of the image and the word is 0). With the caller's base that word is
+/// the base; without one there are no addresses. An ELF image or a base that is no address stays refused.
+#[test]
+fn kallsyms_unrelocated_relative_base() {
+    for big_endian in [true, false] {
+        let spec = Spec {
+            elf: false,
+            big_endian,
+            ..variants()[3].1
+        };
+        let b = build(&spec, &symbols_for(&spec));
+        assert_eq!(b.syms[0].addr, spec.base);
+        let mut image = b.image.clone();
+        let at = b.relative_base.unwrap();
+        image[at..at + spec.pointer].fill(0);
+        assert!(Kallsyms::find(&image).is_err(), "no base, no addresses");
+        let k = Kallsyms::find_with_base(&image, spec.base).unwrap();
+        assert_eq!(k.evidence().mapping, Mapping::CallerBase);
+        assert_eq!(k.evidence().relative_base, Some(0));
+        assert_eq!(k.evidence().endian == Endian::Big, big_endian);
+        assert_eq!(k.len() as usize, b.syms.len());
+        for (i, s) in b.syms.iter().enumerate() {
+            assert_eq!(
+                k.symbol(u32::try_from(i).unwrap()).unwrap().address,
+                s.addr,
+                "{i}"
+            );
+        }
+        // A caller's base that is itself small is no address either.
+        assert!(Kallsyms::find_with_base(&image, 0x10).is_err());
+    }
+}
+
+/// `relative_base` is `_text`; without `KALLSYMS_ALL` the first symbol is `_stext`, above it (Debian 4.19 MIPS32
+/// big-endian: 0x400). Offsets that start at zero are not required.
+#[test]
+fn kallsyms_first_symbol_above_base() {
+    for big_endian in [true, false] {
+        let spec = Spec {
+            big_endian,
+            ..variants()[3].1
+        };
+        let b = build(&spec, &symbols_for(&spec));
+        let put = |image: &mut [u8], at: usize, v: u32| {
+            let w = if big_endian {
+                v.to_be_bytes()
+            } else {
+                v.to_le_bytes()
+            };
+            image[at..at + 4].copy_from_slice(&w);
+        };
+        let get = |image: &[u8], at: usize| {
+            let w: [u8; 4] = image[at..at + 4].try_into().unwrap();
+            if big_endian {
+                u32::from_be_bytes(w)
+            } else {
+                u32::from_le_bytes(w)
+            }
+        };
+        // Move the base down by `by` and every offset up by it.
+        let shifted = |by: u32| {
+            let mut image = b.image.clone();
+            for i in 0..b.syms.len() {
+                let at = b.addresses + 4 * i;
+                let v = get(&image, at);
+                put(&mut image, at, v + by);
+            }
+            let at = b.relative_base.unwrap();
+            let width = spec.pointer;
+            let base = spec.base - u64::from(by);
+            let bytes = if big_endian {
+                base.to_be_bytes()[8 - width..].to_vec()
+            } else {
+                base.to_le_bytes()[..width].to_vec()
+            };
+            image[at..at + width].copy_from_slice(&bytes);
+            image
+        };
+        let image = shifted(0x400);
+        let k = Kallsyms::find(&image).unwrap();
+        assert_eq!(k.evidence().relative_base, Some(spec.base - 0x400));
+        for (i, s) in b.syms.iter().enumerate() {
+            assert_eq!(
+                k.symbol(u32::try_from(i).unwrap()).unwrap().address,
+                s.addr,
+                "{i}"
+            );
+        }
+        // A first symbol a megabyte or more above the base is not the head code of a kernel.
+        assert!(Kallsyms::find(&shifted(1 << 20)).is_err());
+    }
+}
+
 /// An odd symbol count leaves 4 bytes of padding between a 64-bit image's offsets and its `relative_base`.
 #[test]
 fn kallsyms_relative_base_after_padding() {
@@ -1161,6 +1255,16 @@ fn kallsyms_system_map() {
             before - want.len()
         );
     }
+    // `is_ignored_symbol` (scripts/kallsyms.c v6.1.175) also leaves out the linker's powerpc stubs, `.long_branch.` and
+    // `.plt_branch.` anywhere in the name, and `_SDA_BASE_` and `_SDA2_BASE_`.
+    let before = want.len();
+    want.retain(|s| {
+        !(s.name.contains(".long_branch.")
+            || s.name.contains(".plt_branch.")
+            || s.name == "_SDA_BASE_"
+            || s.name == "_SDA2_BASE_")
+    });
+    println!("{} powerpc linker stubs left out", before - want.len());
     let mut percpu_rewritten = 0;
     // The v7.3 kernel read keeps nm's letters there, so the override is applied to the two encodings that carry
     // it (absolute addresses and the percpu base-relative form), not to the place-relative one.

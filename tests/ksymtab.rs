@@ -215,6 +215,55 @@ fn ksymtab_resolve() {
     assert_eq!(k.len(), 30);
 }
 
+/// The raw image of an s390 kernel before v7.0 holds zero in the value of some `__ksymtab` entries (Alpine
+/// 6.1.175 s390x: 341 of 7895, in text and data). An absolute entry between valued ones whose name resolves is
+/// still an entry, with value 0; a place-relative word is never zero.
+#[test]
+fn ksymtab_unrelocated_value() {
+    let o = Opts {
+        be: true,
+        shape: Shape::Abs3,
+        crcs: Crcs::Literal,
+        split: Split::Two,
+        machine: 22,
+        ..Opts::default()
+    };
+    let img = build(o);
+    let mut bytes = img.bytes.clone();
+    for i in [3, 40, 70] {
+        let at = img.ksymtab + i * img.entry_size;
+        bytes[at..at + 8].fill(0);
+    }
+    let k = search(&bytes).unwrap();
+    assert_eq!(k.len(), img.syms.len());
+    assert_eq!(k.layout(), EntryLayout::AbsoluteNamespace);
+    for (i, (e, s)) in k.exports().zip(&img.syms).enumerate() {
+        assert_eq!(e.name, s.name.as_bytes());
+        let zero = [3, 40, 70].contains(&i);
+        assert_eq!(e.value, if zero { 0 } else { s.value }, "{}", s.name);
+    }
+    // Zero entries at the edges of a table are not told from what lies beside it: the table ends before them.
+    let last = img.ksymtab + (img.first - 1) * img.entry_size;
+    bytes[last..last + 8].fill(0);
+    let k = search(&bytes).unwrap();
+    assert!(
+        k.len() < img.syms.len(),
+        "the table ends before the zero entry"
+    );
+    assert!(k.stray_entries() >= 1);
+    // The same at the start: the table begins at the first entry with a value.
+    let mut bytes = img.bytes.clone();
+    bytes[img.ksymtab..img.ksymtab + 8].fill(0);
+    let k = search(&bytes).unwrap();
+    assert_eq!(k.tables()[0].offset, img.ksymtab + img.entry_size);
+    // A zero word of a place-relative entry points at itself, which is no symbol: the table ends there.
+    let img = build(Opts::default());
+    let mut bytes = img.bytes.clone();
+    let at = img.ksymtab + 20 * img.entry_size;
+    bytes[at..at + 4].fill(0);
+    assert_eq!(search(&bytes).unwrap().len(), 20);
+}
+
 /// A flat image resolves place-relative entries whatever base is assumed, and absolute ones only at the right one.
 #[test]
 fn ksymtab_flat() {

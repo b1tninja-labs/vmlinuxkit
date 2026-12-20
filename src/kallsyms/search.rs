@@ -24,6 +24,8 @@ const MAX_EXPANDED: usize = 512;
 /// and `.align 4` on 32-bit, which GNU as reads as a power of two on arm, arm64, PowerPC, MIPS and RISC-V:
 /// 256 and 16 bytes.
 const MAX_PAD: usize = 255;
+/// The most the first symbol of a table of offsets lies above `relative_base` (`_text`): the head code before `_stext`.
+const FIRST_SYMBOL_MAX: u32 = 1 << 20;
 /// The table alignments tried, in bytes.
 const ALIGNMENTS: [usize; 4] = [4, 8, 16, 256];
 /// The bytes that 256 names records can span at most, used to bound the step between two markers.
@@ -613,6 +615,7 @@ impl<'a> Search<'_, 'a> {
                     } else {
                         AddressEncoding::BaseRelative
                     };
+                    let base = self.effective_base(base);
                     let table = AddressTable::Base { at, base, percpu };
                     try_one(encoding, table, Some(base_at), seqs)?;
                 }
@@ -672,6 +675,7 @@ impl<'a> Search<'_, 'a> {
                 .zip(last.checked_sub(align_up(4 * n, a)))
                 .filter(|&(_, at)| zeros(d, last + p, end) && zeros(d, at + 4 * n, last));
             if let Some((base, at)) = relative {
+                let base = self.effective_base(base);
                 for percpu in [false, true] {
                     let encoding = if percpu {
                         AddressEncoding::BaseRelativePercpu
@@ -719,6 +723,17 @@ impl<'a> Search<'_, 'a> {
             }
         }
         Ok(())
+    }
+
+    /// The `relative_base` to add the offsets to. The raw s390 kernels read (Alpine 5.10.180 and 6.1.175) store the
+    /// word as zero in the file, and their offsets count from the first byte of the image (the cause is not read
+    /// from the kernel source; it looks like a relocation applied after load). In a raw image whose first byte the
+    /// caller placed, the caller's base stands in for such a word. An ELF image keeps what it stores.
+    fn effective_base(&self, stored: u64) -> u64 {
+        match self.image.base {
+            Some(b) if stored < 0x1000 && self.image.elf.is_none() => stored.wrapping_add(b),
+            _ => stored,
+        }
     }
 
     fn consider(
@@ -783,6 +798,13 @@ impl<'a> Search<'_, 'a> {
             _ => {
                 let mapping = match h.table {
                     AddressTable::Place { at, .. } => self.image.delta(at).1,
+                    AddressTable::Base { base, .. }
+                        if h.base_at
+                            .and_then(|at| read_uint(self.image.d, at, self.e, h.pointer))
+                            != Some(base) =>
+                    {
+                        Mapping::CallerBase
+                    }
                     _ => Mapping::Stored,
                 };
                 *best = Some(Best {
@@ -861,9 +883,9 @@ impl<'a> Search<'_, 'a> {
     ) -> Result<Option<u32>, KallsymsError> {
         let d = self.image.d;
         let n = core.names.count;
-        if let Some(base_at) = h.base_at {
+        if let AddressTable::Base { base, .. } = h.table {
             // A relative base is an address in the kernel mapping, never a small number.
-            if read_uint(d, base_at, self.e, h.pointer).is_none_or(|b| b < 0x1000) {
+            if base < 0x1000 {
                 return Ok(None);
             }
         }
@@ -887,8 +909,9 @@ impl<'a> Search<'_, 'a> {
                     let Ok(v) = u32_e(d, at + 4 * i as usize, self.e) else {
                         return Ok(None);
                     };
-                    // relative_base is the address of the first symbol.
-                    if i == 0 && v != 0 {
+                    // relative_base is `_text`, and the first symbol is at it or a little after: without
+                    // `KALLSYMS_ALL` the table starts at `_stext`, 0x400 bytes on in Debian's 4.19 MIPS kernel.
+                    if i == 0 && v >= FIRST_SYMBOL_MAX {
                         return Ok(None);
                     }
                     u64::from(v)

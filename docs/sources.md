@@ -783,3 +783,41 @@ Read this session: `init/Kconfig` at v4.6, v4.19, v5.4, v6.1 and v6.9 (`KALLSYMS
 Test bugs found and fixed: `kallsyms_system_map` applied the per-CPU type-`A` rewrite to any absolute table (now x86-64 only), did not know the PowerPC stubs, and `dropped_by_mksysmap` did not know the old unescaped pattern. No crate bug was found on these kernels.
 
 Not readable: s390x 5.4.143 (big-endian, `RELOCATABLE=y`, `MODULE_REL_CRCS=y`). The inflated image keeps 0 in `kallsyms_relative_base` (the `.rela.dyn` entry at `__rela_dyn_start` 0xc20330 is `R_390_64`, addend 0), so `Kallsyms::find` returns `NoAddresses { symbols: 60375 }` with or without the caller's base; `Ksymtab::search` on the same bytes returns 174 of the 7042 exports of its `Module.symvers` (the entries whose pointers the linker filled) with `CrcState::Unrecognised`, a partial result that nothing in the report marks as partial. Reading such an image would need the ELF `.rela.dyn` (a `vmlinux`, not in the Alpine packages).
+## Big-endian and place-relative CRC ground truth (2026-12-19)
+
+Downloaded one file at a time into `D:\temp\claude\vmk-be\` (outside the repository), never executed or mounted; python `tarfile`, `zlib`, `lzma` and an `ar` reader written for the purpose unpacked them. None is in the repository.
+
+Alpine Linux, `dl-cdn.alpinelinux.org/alpine/`, package `linux-lts` (`/boot`: `vmlinuz-lts`, `System.map`, `config`) and `linux-lts-dev` (`Module.symvers`):
+
+| Release | Kernel | s390x (`linux-lts` / `-dev`) | ppc64le (`linux-lts` / `-dev`) |
+|---|---|---|---|
+| latest-stable `main` | 7.3.10-r0 | 36097006 / 21607102 | 52106697 / 22260339 |
+| v3.18 `main` | 6.1.175-r0 | 29816901 / 16629799 | 38133728 / 15312246 |
+| v3.14 `main` | 5.10.180-r0 | 22349693 / 17688359 | 30100037 / 18014801 |
+
+Debian, `archive.debian.org/debian/pool/main/l/linux/` (Debian 10, `dists/buster/main/binary-<arch>/Packages.xz` read for the file names): `linux-image-4.19.0-21-4kc-malta_4.19.249-2_mips.deb` (35569888 bytes; `boot/vmlinux-*` is an ELF file, `System.map-*`, `config-*`) with `linux-headers-4.19.0-21-4kc-malta_4.19.249-2_mips.deb` (979584; `Module.symvers`), and `linux-image-4.19.0-21-cloud-amd64-unsigned_4.19.249-2_amd64.deb` (16274356; `vmlinuz`, `System.map`, `config`) with `linux-headers-4.19.0-21-cloud-amd64_4.19.249-2_amd64.deb` (859872). Debian 11 and later no longer carry big-endian MIPS, so buster is the one 32-bit big-endian kernel an official mirror still has with a map. An official `ppc64` or `powerpc` big-endian kernel was not looked for beyond that.
+
+Preparation: the Alpine s390x `vmlinuz-lts` has a decompressor in front (`00080000 80000200` at offset 0); the one gzip stream that inflates to more than a megabyte (offset `0xb35a0` at 7.3.10, `0x2f8f8` at 6.1.175, `0x24160` at 5.10.180) is a flat kernel image whose first byte is `_text` (`0x100000` in every map). The Alpine ppc64le `vmlinuz-lts` is the ELF `vmlinux` itself. The Debian amd64 `vmlinuz` is a bzImage whose payload (setup header `payload_offset` and `payload_length`) is an xz stream that inflates to an ELF `vmlinux` without section headers.
+
+Results, all by the ignored tests of `tests/real_nonx86.rs` (`s390x_real`, `mips_be_real`) and the existing real-kernel tests of `tests/kallsyms.rs` and `tests/ksymtab.rs` (`kallsyms_system_map`, `kallsyms_real_self_check`, `ksymtab_real_module_symvers`, `ksymtab_real`, `ksymtab_real_sections`, `ksymtab_real_agrees_with_kallsyms`):
+
+| Kernel | kallsyms table against `System.map` | Exports against `Module.symvers` (and map) |
+|---|---|---|
+| s390x 7.3.10 (big-endian, 64-bit) | 88040 of 88040; place-relative, caller's base | 8483, 24-byte absolute with namespace, literal CRCs |
+| s390x 6.1.175 | 66914 of 66922 (less 8 own labels); offsets, `relative_base` word 0 in the file; `seqs_of_names` verified | 7895 (4293 + 3602); 341 entries have value 0 in the file |
+| s390x 5.10.180 | 75429 of 75429; the same; no `seqs_of_names` | 7446 (4200 + 3246), `CONFIG_MODULE_REL_CRCS=y`, place-relative CRC slots, all equal; 366 zero values |
+| MIPS32 big-endian 4.19.249 (Debian) | 27377 recovered, 27374 text lines required, no `KALLSYMS_ALL`; `relative_base` 4 bytes then 12 bytes of padding | 7246 (4063 + 3183), 8-byte 2-word absolute, CRC literal |
+| amd64 4.19.249 cloud (Debian) | 70233 equal (920 `mksysmap` drops, 291 percpu `A`) | 7363 (4099 + 3264), 8-byte prel32 (2 x s32), literal CRC |
+| ppc64le 7.3.10 | 106886 of 106886 | 10378, 24-byte absolute, little-endian |
+| ppc64le 6.1.175 | 86383 equal after 8 own labels and 31 linker stubs | 10304 (5681 + 4623) |
+| ppc64le 5.10.180 | 96162 equal (2 `mksysmap` drops) | 9775 (5578 + 4197) |
+
+Three real disagreements with the code, each fixed with a synthetic test (`kallsyms_unrelocated_relative_base`, `ksymtab_unrelocated_value`, `kallsyms_first_symbol_above_base`) and each checked by breaking the fix:
+
+- s390x 5.10.180 and 6.1.175: the raw image stores `kallsyms_relative_base` as zero and the offsets count from the first byte of the image, so the search found 66914 names and no addresses (`NoAddresses`) because a base below `0x1000` was refused. With the caller's base (`Kallsyms::find_with_base`) a stored word below `0x1000` of a raw image is now added to it; without one the result is still `NoAddresses`, and an ELF image keeps what it stores. The cause was not read in the kernel source.
+- The same kernels hold the value 0 in some `__ksymtab` entries (text and data), which `entry` refused, so a run ended at the first (224 of 7895 at 6.1.175). An absolute entry whose name resolves and whose value is zero is now part of a run between two entries with values; a run neither begins nor ends at one, because a table read half an entry out of step shows the same shape (`ksymtab_string_pair_runs_are_not_strays` failed without that rule).
+- MIPS32 big-endian 4.19.249: the table's first offset is `0x400`, not 0 (`relative_base` is `_text` and the table starts at `_stext`, which this build puts 0x400 above), and the search required 0. The first offset may now be below 1 MiB (`FIRST_SYMBOL_MAX`).
+
+One difference between a table and a map: `scripts/kallsyms.c` v6.1.175 (git.kernel.org `plain/`, read this session), `is_ignored_symbol`, leaves out names containing `.long_branch.` or `.plt_branch.` (ppc stubs) and the exact names `_SDA_BASE_` and `_SDA2_BASE_`; `kallsyms_system_map` now excludes them (31 at ppc64le 6.1.175, none at 5.10.180 or 7.3.10).
+
+Not settled: the width of a raw place-relative table (s390x 7.3.10 with the base `0x100000` reads as 4-byte pointers, `hypotheses: 2`, wrong for a 64-bit kernel; without a base it reads 8). No config of the Alpine ppc64le kernels selects `CONFIG_MODULE_REL_CRCS`, so the powerpc place-relative CRC form (and User-Mode Linux's) has no real kernel; the s390x 5.10.180 kernel is the one place-relative CRC kernel. `Arch` has no PowerPC or s390 variant (`machine-0x0015` for ppc64le), and the s390 boot image is `unknown`.
