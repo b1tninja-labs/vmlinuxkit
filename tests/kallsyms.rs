@@ -1074,10 +1074,27 @@ fn kallsyms_real_self_check() {
     assert_eq!(k.text_address(), elf.link_base().map(|l| l.vaddr));
 }
 
+/// Whether the kernel is older than v5.4, whose `scripts/mksysmap` has the loose `.L` pattern.
+fn old_mksysmap(image: &[u8]) -> bool {
+    let release =
+        vmlinuxkit::find_banner(image).map(|b| String::from_utf8_lossy(b.release).into_owned());
+    release.is_some_and(|r| {
+        let mut n = r
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|x| x.parse::<u32>().ok());
+        (n.next(), n.next()) < (Some(5), Some(4))
+    })
+}
+
 /// The names `scripts/mksysmap` keeps out of `System.map`.
-fn dropped_by_mksysmap(n: &str) -> bool {
+///
+/// Up to v4.19.118 the pattern is `\( .L\)` with an unescaped dot (scripts/mksysmap at v4.4.59, v4.9.33, v4.14.167 and
+/// v4.19.118; escaped at v5.4.143), so a name whose second byte is `L` is dropped too (`LLess_than_1` on an i386
+/// 4.4.59 kernel); `old` is true for such a kernel.
+fn dropped_by_mksysmap(n: &str, old: bool) -> bool {
     n.starts_with(".L")
         || n.starts_with("L0")
+        || (old && n.as_bytes().get(1) == Some(&b'L'))
         || ["$a", "$d", "$t"].iter().any(|p| n.starts_with(p))
         || n.contains("__crc_")
 }
@@ -1105,8 +1122,11 @@ fn kallsyms_system_map() {
             let addr = u64::from_str_radix(f.next()?, 16).ok()?;
             let kind = f.next()?.bytes().next()?;
             let name = f.next()?.to_string();
+            // `is_ignored_symbol`, `ignored_matches` (scripts/kallsyms.c v5.15.208): the PowerPC linker stubs.
             if matches!(kind, b'u' | b'n')
                 || (kind.eq_ignore_ascii_case(&b'A') && !kept.contains(&name.as_str()))
+                || name.contains(".long_branch.")
+                || name.contains(".plt_branch.")
             {
                 excluded += 1;
                 return None;
@@ -1144,10 +1164,16 @@ fn kallsyms_system_map() {
     let mut percpu_rewritten = 0;
     // The v7.3 kernel read keeps nm's letters there, so the override is applied to the two encodings that carry
     // it (absolute addresses and the percpu base-relative form), not to the place-relative one.
-    if matches!(
-        k.evidence().encoding,
-        AddressEncoding::BaseRelativePercpu | AddressEncoding::Absolute
-    ) {
+    // The generator is told `--absolute-percpu` only on x86-64 (`CONFIG_X86_64` in scripts/link-vmlinux.sh v4.4.59;
+    // `KALLSYMS_ABSOLUTE_PERCPU` is `default X86_64 && SMP` in init/Kconfig v4.19, both read in docs/sources.md): an
+    // i386 or PowerPC table with absolute addresses keeps nm's letters.
+    let x86_64 = vmlinuxkit::Vmlinux::parse(&image).is_ok_and(|v| v.header().machine == 62);
+    if x86_64
+        && matches!(
+            k.evidence().encoding,
+            AddressEncoding::BaseRelativePercpu | AddressEncoding::Absolute
+        )
+    {
         let at = |n: &str| want.iter().find(|s| s.name == n).map(|s| s.addr);
         let (lo, hi) = (at("__per_cpu_start"), at("__per_cpu_end"));
         if let (Some(lo), Some(hi)) = (lo, hi) {
@@ -1164,7 +1190,10 @@ fn kallsyms_system_map() {
     // `L0`, `$a`, `$d`, `$t`) and any name containing `__crc_` (scripts/mksysmap v5.15.208); the generator reads nm
     // directly and keeps them, as `/proc/kallsyms` shows. Only table symbols that rule would drop are left out.
     let before = got.len();
-    got.retain(|s| !dropped_by_mksysmap(&s.name));
+    {
+        let old = old_mksysmap(&image);
+        got.retain(|s| !dropped_by_mksysmap(&s.name, old));
+    }
     println!("{} table symbols mksysmap would drop", before - got.len());
     println!("{percpu_rewritten} percpu symbols read as type A, the generator's override");
     println!(
@@ -1240,7 +1269,10 @@ fn kallsyms_system_map() {
         }
     );
     let mut got = listed(&k);
-    got.retain(|s| !dropped_by_mksysmap(&s.name));
+    {
+        let old = old_mksysmap(&image);
+        got.retain(|s| !dropped_by_mksysmap(&s.name, old));
+    }
     got.sort();
     assert_eq!(got, want);
 }
