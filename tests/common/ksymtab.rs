@@ -239,7 +239,12 @@ pub fn build(o: Opts) -> Image {
     build_with(o, symbols(base))
 }
 
-pub fn build_with(o: Opts, mut syms: Vec<Sym>) -> Image {
+pub fn build_with(o: Opts, syms: Vec<Sym>) -> Image {
+    build_padded(o, syms, 0)
+}
+
+/// As `build_with`, with `crc_pad` unused bytes between the CRC array and what follows it.
+pub fn build_padded(o: Opts, mut syms: Vec<Sym>, crc_pad: usize) -> Image {
     let wide = o.bits == 64;
     let base = if wide { BASE64 } else { BASE32 };
     if !matches!(o.shape, Shape::Prel12 | Shape::Abs3) {
@@ -281,7 +286,7 @@ pub fn build_with(o: Opts, mut syms: Vec<Sym>) -> Image {
         4
     };
     if o.crcs != Crcs::None {
-        w.append(cw * n);
+        w.append(cw * n + crc_pad);
     }
     let kflagstab = w.b.len();
     if o.split == Split::Flags {

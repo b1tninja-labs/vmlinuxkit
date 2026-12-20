@@ -542,8 +542,26 @@ fn vmlinux_real() {
             .iter()
             .any(|k| matches!(k, KnownNote::GnuBuildId(b) if b.len() == 20))
     );
-    // This kernel is built without PVH (CONFIG_PVH), so it has Xen notes but no PHYS32_ENTRY (18).
-    assert!(v.notes().filter_map(Result::ok).any(|n| n.name == b"Xen"));
+    // Whether a kernel carries Xen notes depends on its configuration (CONFIG_XEN, CONFIG_PVH): an Android or a
+    // Docker Desktop kernel has none, a distribution kernel has some. What holds for every kernel is that each
+    // Xen note of a type the crate decodes (18, 19) is decoded, and no other note is taken for one.
+    let xen = |ty: u32| {
+        v.notes()
+            .filter_map(Result::ok)
+            .filter(|n| n.name == b"Xen" && n.kind == ty)
+            .count()
+    };
+    let entries = kinds
+        .iter()
+        .filter(|k| matches!(k, KnownNote::XenPhys32Entry(_)))
+        .count();
+    let relocs = kinds
+        .iter()
+        .filter(|k| matches!(k, KnownNote::XenPhys32Reloc { .. }))
+        .count();
+    assert_eq!(entries, xen(18));
+    assert_eq!(relocs, xen(19));
+    println!("xen notes: {entries} entry, {relocs} reloc");
     assert!(
         kinds
             .iter()

@@ -19,6 +19,8 @@ Fixed:
   `KALLSYMS_ALL` has (Debian 4.19 MIPS32 big-endian: 0x400). Before, the table was refused.
 - `Ksymtab` keeps an absolute entry whose value is zero in the file (s390 before v7.0) when it lies between entries
   with values; a table neither begins nor ends at one.
+- `Ksymtab::from_sections` read a table's CRC arrays at the first one's stride when the second was of the other width
+  (4 and 8 bytes a slot); a table whose arrays differ in width is now `Error::Malformed`.
 
 ## 0.2.2 (2026-12-19)
 
