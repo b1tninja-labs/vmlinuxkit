@@ -2,6 +2,7 @@
 //! export tables recovered from it. Read-only: it never writes, extracts, decompresses, boots or executes anything.
 
 mod args;
+mod boot;
 mod extra;
 mod json;
 mod recover;

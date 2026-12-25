@@ -1,6 +1,7 @@
 //! Facts the library reads from the image bytes beyond what [`vmlinuxkit::identify`] puts in the `Report`:
-//! the PE section table, `kernel_info`, and, for an ELF `vmlinux`, its program headers, notes and banner.
+//! the PE section table, the load and entry values, `kernel_info`, and, for an ELF `vmlinux`, its program headers, notes and banner.
 
+use crate::boot::Boot;
 use vmlinuxkit::{
     Banner, Error, KernelInfo, Kind, KnownNote, PeImage, Report, Vmlinux, find_banner,
 };
@@ -8,6 +9,7 @@ use vmlinuxkit::{
 /// Everything gathered from one image; each part is `None` when the image does not have it.
 pub struct Extra<'a> {
     pub pe: Option<PeImage<'a>>,
+    pub boot: Boot,
     pub kernel_info: Option<KernelInfo<'a>>,
     /// Why `kernel_info` could not be read, when the header names one.
     pub kernel_info_issue: Option<Error>,
@@ -19,6 +21,7 @@ pub struct Extra<'a> {
 impl<'a> Extra<'a> {
     pub fn gather(r: &Report<'a>, data: &'a [u8]) -> Self {
         let pe = r.efi_stub.and_then(|_| PeImage::parse(data).ok());
+        let boot = Boot::gather(r, data, pe.as_ref());
         let (kernel_info, kernel_info_issue) = match r.x86.as_ref().map(|x| x.kernel_info(data)) {
             Some(Ok(k)) => (k, None),
             Some(Err(e)) => (None, Some(e)),
@@ -36,6 +39,7 @@ impl<'a> Extra<'a> {
         };
         Self {
             pe,
+            boot,
             kernel_info,
             kernel_info_issue,
             vmlinux,

@@ -2,6 +2,8 @@
 #![allow(clippy::doc_markdown, clippy::cast_possible_truncation)]
 
 // The emitters of the library's own tests: written from the format descriptions, never from the reader.
+#[path = "../../tests/common/dtb.rs"]
+mod dtb;
 #[path = "../../tests/common/kallsyms.rs"]
 #[allow(dead_code)]
 mod kallsyms;
@@ -141,6 +143,249 @@ fn cli_text() {
     assert!(out.contains("arm64 Linux kernel Image"), "{out}");
     assert!(out.contains("architecture: arm64"), "{out}");
     assert!(out.contains("image size: 4096"), "{out}");
+}
+
+/// The `boot` member of the JSON report and the matching `--text` lines.
+fn boot(name: &str, image: &[u8], json: [&str; 4], text: &[&str]) {
+    let f = scratch(name, image);
+    let out = String::from_utf8(run(&[f.to_str().unwrap()]).stdout).unwrap();
+    let v = |s: &str| {
+        if s.is_empty() {
+            "null".to_string()
+        } else {
+            format!("\"{s}\"")
+        }
+    };
+    let want = format!(
+        "\"boot\":{{\"load_address\":{},\"load_offset\":{},\"entry\":{},\"entry_offset\":{}}}",
+        v(json[0]),
+        v(json[1]),
+        v(json[2]),
+        v(json[3])
+    );
+    assert!(out.contains(&want), "{name}: missing {want} in {out}");
+    let out = String::from_utf8(run(&["--text", f.to_str().unwrap()]).stdout).unwrap();
+    let lines: Vec<&str> = out
+        .lines()
+        .map(str::trim)
+        .filter(|l| {
+            [
+                "load address:",
+                "load offset:",
+                "entry point:",
+                "entry offset:",
+            ]
+            .iter()
+            .any(|p| l.starts_with(p))
+        })
+        .collect();
+    assert_eq!(lines, text, "{name}: {out}");
+}
+
+fn put(b: &mut [u8], at: usize, v: &[u8]) {
+    b[at..at + v.len()].copy_from_slice(v);
+}
+
+/// A setup header of `protocol`: `loadflags` at 0x211, `code32_start` at 0x214, `xloadflags` at 0x236.
+fn x86(protocol: u16, loadflags: u8, code32_start: u32, xloadflags: u16) -> Vec<u8> {
+    let mut b = vec![0u8; 0x800];
+    put(&mut b, 0x1fe, &0xaa55u16.to_le_bytes());
+    put(&mut b, 0x202, b"HdrS");
+    put(&mut b, 0x206, &protocol.to_le_bytes());
+    b[0x211] = loadflags;
+    put(&mut b, 0x214, &code32_start.to_le_bytes());
+    put(&mut b, 0x236, &xloadflags.to_le_bytes());
+    b
+}
+
+/// A PE image with no sections and the entry point at `rva`, the PE header at 0x40.
+fn pe(machine: u16, rva: u32) -> Vec<u8> {
+    let mut b = vec![0u8; 0x200];
+    put(&mut b, 0, b"MZ");
+    b[0x3c] = 0x40;
+    put(&mut b, 0x40, b"PE\0\0");
+    put(&mut b, 0x44, &machine.to_le_bytes());
+    put(&mut b, 0x54, &0x70u16.to_le_bytes()); // SizeOfOptionalHeader
+    put(&mut b, 0x58, &0x20bu16.to_le_bytes()); // PE32+
+    put(&mut b, 0x68, &rva.to_le_bytes()); // AddressOfEntryPoint
+    b
+}
+
+/// A FIT whose kernel node states `load` and `entry`, with `default` as the chosen configuration.
+fn fit(default: &[u8]) -> Vec<u8> {
+    use dtb::{node, prop, pstr, pu32};
+    let tree = node(
+        "",
+        vec![
+            node(
+                "images",
+                vec![
+                    node("fdt-1", vec![pu32("load", 1)]),
+                    node(
+                        "kernel-1",
+                        vec![
+                            pstr("type", "kernel"),
+                            pu32("load", 0x8008_0000),
+                            pu32("entry", 0x8008_0040),
+                        ],
+                    ),
+                ],
+            ),
+            node(
+                "configurations",
+                vec![
+                    prop("default", default),
+                    node("conf-1", vec![pstr("kernel", "kernel-1")]),
+                ],
+            ),
+        ],
+    );
+    dtb::build(&tree, &dtb::Opts::default())
+}
+
+#[test]
+fn cli_boot_x86() {
+    boot(
+        "boot-x64",
+        &x86(0x20f, 1, 0x10_0000, 1),
+        ["0x100000", "", "0x100000", "0x200"],
+        &[
+            "load address: 0x100000",
+            "entry point: 0x100000",
+            "entry offset: 0x200",
+        ],
+    );
+    // Loaded low, a `code32_start` a loader changed, and no 64-bit entry.
+    boot(
+        "boot-x86-low",
+        &x86(0x20f, 0, 0x1234, 0),
+        ["0x10000", "", "0x1234", ""],
+        &["load address: 0x10000", "entry point: 0x1234"],
+    );
+    // Before protocol 2.12 the word at 0x236 is not `xloadflags`.
+    boot(
+        "boot-x86-old",
+        &x86(0x20b, 1, 0x10_0000, 1),
+        ["0x100000", "", "0x100000", ""],
+        &["load address: 0x100000", "entry point: 0x100000"],
+    );
+}
+
+#[test]
+fn cli_boot_flat_images() {
+    let mut a = arm64();
+    put(&mut a, 8, &0x20_0000u64.to_le_bytes());
+    boot(
+        "boot-arm64",
+        &a,
+        ["", "0x200000", "", "0x0"],
+        &["load offset: 0x200000", "entry offset: 0x0"],
+    );
+    // `image_size` 0: a kernel before v3.17, whose offset is taken to be 0x80000.
+    put(&mut a, 0x10, &0u64.to_le_bytes());
+    boot(
+        "boot-arm64-old",
+        &a,
+        ["", "0x80000", "", "0x0"],
+        &["load offset: 0x80000", "entry offset: 0x0"],
+    );
+
+    let mut r = vec![0u8; 64];
+    put(&mut r, 8, &0x40_0000u64.to_le_bytes());
+    put(&mut r, 0x38, b"RSC\x05");
+    boot(
+        "boot-riscv",
+        &r,
+        ["", "0x400000", "", ""],
+        &["load offset: 0x400000"],
+    );
+
+    let mut z = vec![0u8; 0x100];
+    put(&mut z, 0x24, &0x016f_2818u32.to_le_bytes());
+    boot(
+        "boot-zimage",
+        &z,
+        ["", "", "", "0x0"],
+        &["entry offset: 0x0"],
+    );
+    put(&mut z, 0x28, &0x8000u32.to_le_bytes());
+    boot(
+        "boot-zimage-rom",
+        &z,
+        ["0x8000", "", "", "0x0"],
+        &["load address: 0x8000", "entry offset: 0x0"],
+    );
+
+    let mut u = vec![0u8; 64];
+    put(&mut u, 0, &0x2705_1956u32.to_be_bytes());
+    put(&mut u, 16, &0x8000_8000u32.to_be_bytes());
+    put(&mut u, 20, &0x8000_8040u32.to_be_bytes());
+    boot(
+        "boot-uimage",
+        &u,
+        ["0x80008000", "", "0x80008040", ""],
+        &["load address: 0x80008000", "entry point: 0x80008040"],
+    );
+}
+
+#[test]
+fn cli_boot_containers() {
+    boot(
+        "boot-fit",
+        &fit(b"conf-1\0"),
+        ["0x80080000", "", "0x80080040", ""],
+        &["load address: 0x80080000", "entry point: 0x80080040"],
+    );
+    boot("boot-fit-none", &fit(b"conf-2\0"), ["", "", "", ""], &[]);
+    // A `default` that is not a string is reported, not passed over.
+    let f = scratch("boot-fit-bad", &fit(b"x"));
+    let out = String::from_utf8(run(&[f.to_str().unwrap()]).stdout).unwrap();
+    assert!(out.contains("\"boot_issue\":\""), "{out}");
+    let out = String::from_utf8(run(&["--text", f.to_str().unwrap()]).stdout).unwrap();
+    assert!(out.contains("warning: boot: "), "{out}");
+
+    let mut e = vec![0u8; 64];
+    put(&mut e, 0, b"\x7fELF\x02\x01");
+    boot("boot-elf-none", &e, ["", "", "", ""], &[]);
+    put(&mut e, 24, &0x100_0000u64.to_le_bytes());
+    boot(
+        "boot-elf",
+        &e,
+        ["", "", "0x1000000", ""],
+        &["entry point: 0x1000000"],
+    );
+
+    boot(
+        "boot-pe",
+        &pe(0x8664, 0x1230),
+        ["", "", "", "0x1230"],
+        &["entry offset: 0x1230"],
+    );
+    boot("boot-pe-none", &pe(0x8664, 0), ["", "", "", ""], &[]);
+
+    let mut z = pe(0xaa64, 0x2000);
+    put(&mut z, 0, b"MZ\0\0zimg");
+    put(&mut z, 8, &0x100u32.to_le_bytes());
+    put(&mut z, 12, &8u32.to_le_bytes());
+    put(&mut z, 0x18, b"gzip");
+    boot(
+        "boot-zboot",
+        &z,
+        ["", "", "", "0x2000"],
+        &["entry offset: 0x2000"],
+    );
+
+    // The LoongArch header: entry at 8, load offset at 0x18, `LINUX_PE_MAGIC` at 0x38.
+    let mut l = pe(0x6264, 0x3000);
+    put(&mut l, 8, &0x90_0000u64.to_le_bytes());
+    put(&mut l, 0x18, &0x20_0000u64.to_le_bytes());
+    put(&mut l, 0x38, &0x8182_23cdu32.to_le_bytes());
+    boot(
+        "boot-loongarch",
+        &l,
+        ["", "0x200000", "0x900000", ""],
+        &["load offset: 0x200000", "entry point: 0x900000"],
+    );
 }
 
 #[test]

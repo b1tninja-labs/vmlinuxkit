@@ -283,11 +283,7 @@ pub fn render_full(file: &str, r: &Report<'_>, data: &[u8]) -> String {
         }
     }
     if let Some(a) = &r.arm64 {
-        let _ = writeln!(o, "  load offset: {:#x}", a.effective_text_offset());
         let _ = writeln!(o, "  image size: {}", a.image_size);
-    }
-    if let Some(e) = &r.elf {
-        let _ = writeln!(o, "  entry point: {:#x}", e.entry);
     }
     if let Some(p) = &r.efi_stub {
         let _ = writeln!(
@@ -311,6 +307,12 @@ pub fn render_full(file: &str, r: &Report<'_>, data: &[u8]) -> String {
         if let Some(n) = p.size_trailer(data) {
             let _ = writeln!(o, "  uncompressed size the build appended: {n}");
         }
+    }
+    for (name, v) in extra.boot.present() {
+        let _ = writeln!(o, "  {name}: {v:#x}");
+    }
+    if let Some(e) = extra.boot.issue {
+        let _ = writeln!(o, "  warning: boot: {e}");
     }
     more(&mut o, r, data, &extra);
     if let Some(e) = r.issue {
