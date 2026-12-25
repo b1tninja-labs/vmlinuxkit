@@ -70,8 +70,8 @@ pub struct RebuildOptions {
     /// place-relative table of a raw image is a guess. An ELF input keeps its class.
     pub bits: Option<u8>,
     /// The address of the first byte of a raw image. Default: the base given to [`Kallsyms::find_with_base`];
-    /// 0 when the addresses are image offsets; otherwise the address of `_text` or `_stext`, which assumes that the
-    /// image starts there. Ignored for an ELF input.
+    /// 0 when the addresses are image offsets; otherwise the address of `_text`, which assumes that the image
+    /// starts there (`_stext` can lie above the start and is not used). Ignored for an ELF input.
     pub base: Option<u64>,
     /// `e_entry`. Default: the input's for an ELF, the address of `_text` or `_stext` (else the base) for a raw
     /// image.
@@ -438,11 +438,12 @@ fn raw_frame<'a>(
 ) -> Result<Frame<'a>, RebuildError> {
     let machine = options.machine.ok_or(RebuildError::NoMachine)?;
     let evidence = k.evidence();
-    let text = address_of(symbols, b"_text").or_else(|| address_of(symbols, b"_stext"));
+    let start = address_of(symbols, b"_text");
+    let text = start.or_else(|| address_of(symbols, b"_stext"));
     let base = options
         .base
         .or_else(|| k.image_base())
-        .or(text)
+        .or(start)
         .ok_or(RebuildError::NoBase)?;
     let data = k.image();
     let len = data.len() as u64;

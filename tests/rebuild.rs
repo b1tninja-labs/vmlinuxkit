@@ -639,6 +639,13 @@ fn rebuild_from_kallsyms() {
     let b = build(&spec, &syms);
     let k = Kallsyms::find(&b.image).unwrap();
     assert_eq!(rebuild_elf(&k, &options()), Err(RebuildError::NoBase));
+    // `_stext` alone is not the start of the image: on 32-bit ARM it lies above `_text`.
+    let mut syms = layout(spec.base);
+    syms.retain(|s| s.name != "_text");
+    assert!(syms.iter().any(|s| s.name == "_stext"));
+    let b = build(&spec, &syms);
+    let k = Kallsyms::find(&b.image).unwrap();
+    assert_eq!(rebuild_elf(&k, &options()), Err(RebuildError::NoBase));
 }
 
 /// An input with more than one load segment, out of address order, as an x86-64 SMP kernel with its per-CPU

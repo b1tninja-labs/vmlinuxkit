@@ -597,6 +597,35 @@ Real ground truth for the row (kernels outside the repository, ignored test `vml
 No arm64 or arm kernel has been read: those values rest on the sources above and built images alone. A headerless v7.0
 image stores no base, and the search says nothing for the Alpine one.
 
+## Link base: real kernels (2026-12-25)
+
+Why the arm default is not `_text` of Alpine armv7. Read with `curl` from raw.githubusercontent.com (`torvalds/linux`);
+nothing copied.
+
+| Fact | Path | Tags |
+|---|---|---|
+| "Memory split" sets `PAGE_OFFSET` to `0x40000000`, `0x80000000`, `0xB0000000` (not with LPAE) or, by default, `0xC0000000` | `arch/arm/Kconfig` | v4.19, v5.4, v6.12, v7.0 |
+| `textofs-y` is `0x00008000`, moved to `0x00108000`, `0x00208000` or `0x00308000` by platform options (Realtek; SA1111, Meson, MSM8x60 and MSM8960 or later `QCOM_RESERVE_SMEM`; Axxia) | `arch/arm/Makefile` | v4.19, v5.4, v6.12, v7.0, v7.3 |
+| `ARCH_QCOM_RESERVE_SMEM` is what MSM8x60 and MSM8960 platforms need | `arch/arm/mach-qcom/Kconfig` | v7.3 |
+| `_text` opens `.head.text` at the offset; `_stext` opens `.text`, after alignment | `arch/arm/kernel/vmlinux.lds.S` | v4.19, v6.12, v7.3 |
+| Without `KALLSYMS_ALL` only addresses in `_stext`..`_etext` and `_sinittext`..`_einittext` are listed | `scripts/kallsyms.c` | v6.12 |
+| arm64 v4.19: `KIMAGE_VADDR` is `VA_START` plus the KASAN shadow plus 128 MiB of modules; `TEXT_OFFSET` is `0x80000` unless randomised | `arch/arm64/include/asm/memory.h`, `arch/arm64/Makefile` | v4.19 |
+
+Real kernels (outside the repository, ignored test `vmlinux_base_cases_real`), each with the `System.map` of its build:
+
+| Kernel | `_text` | Answer |
+|---|---|---|
+| Alpine armv7 7.3.9 (`PAGE_OFFSET` `0x80000000`) | `0x80008000` | search, equal |
+| Alpine armv7 4.19.118 and 5.4.143 (the same split, MSM8x60 and MSM8960 built in) | `0x80208000` | search, equal |
+| Alpine aarch64 4.19.118 | `0xffff000008080000` | search, equal |
+| Alpine x86-64 and x86, ELF and `bzImage`; Debian 4.19 amd64 | `0xffffffff81000000`, `0xc1000000` | headers, equal |
+| Alpine ppc64 and ppc64le ELF; Debian 4.19 MIPS32 ELF | `0xc000000000000000`, `0x80100000` | program headers, equal |
+| Alpine aarch64, RISC-V, LoongArch 7.3 and s390x 5.4, 5.10, 6.1, 7.3 raw images | from the map | none: the image stores no base |
+
+`_stext` differs from `_text` in the arm, arm64, MIPS, LoongArch and 4.4 x86 maps. Debian armhf 6.12.117 (no
+`System.map`) lists `_stext` `0xc0300000` and no `_text`; its export tables resolve 10788 entries when the image is
+placed at `0xc0208000` and none at `0xc0300000`, `0xc0008000` or `0xc0108000`.
+
 ## Not read yet
 
 - Legacy uImage multi-file
