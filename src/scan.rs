@@ -43,13 +43,19 @@ const LZMA_SHAPE_LEN: usize = 5;
 /// portability, the Dictionary Size is 2^n or 2^n + 2^(n-1), with LZMA Utils writing 2^16 to 2^25. Kernels built
 /// for other targets use other properties (an `OpenWrt` MIPS build was seen with lc 1, lp 2, pb 2 and an 8 MiB
 /// dictionary), and a dictionary that is not a multiple of 2^24 is not matched by the `5d 00 00 00` signature.
-/// This is a shape, not a signature: one position in about 10^8 matches by chance, and the scan reports it like any
-/// other candidate for the caller's decoder to decide.
+/// The header alone is a weak shape: tables of little-endian words in an uncompressed image matched it thousands of
+/// times on real arm64, RISC-V and `LoongArch` images, which filled [`MAX_CANDIDATES`] before the end of the image.
+/// Two further conditions remove most of them. The Uncompressed Size field (1.1.3, all ones when unknown) must be
+/// unknown, or at least 64 KiB (a smaller stream is no kernel) and below 2^32 (the size a kernel build appends to a
+/// payload is a `u32`). And the Properties byte must not be 0: lc 0, lp 0, pb 0 is legal, but a zero byte before a
+/// word is what those tables look like, so this search does not
+/// report such a stream. What is left is still only a shape, reported like any other candidate for the caller's decoder
+/// to decide.
 fn lzma_shape(rest: &[u8]) -> bool {
     let (Some(&prop), Some(dict)) = (rest.first(), rest.get(1..LZMA_SHAPE_LEN)) else {
         return false;
     };
-    if rest.len() < LzmaHeader::LEN || prop > 224 {
+    if rest.len() < LzmaHeader::LEN || prop == 0 || prop > 224 {
         return false;
     }
     let dict = u32::from_le_bytes([dict[0], dict[1], dict[2], dict[3]]);
@@ -57,7 +63,13 @@ fn lzma_shape(rest: &[u8]) -> bool {
         return false;
     }
     let n = dict.ilog2();
-    dict == 1 << n || dict == (1 << n) + (1 << (n - 1))
+    if dict != 1 << n && dict != (1 << n) + (1 << (n - 1)) {
+        return false;
+    }
+    let mut size = [0; 8];
+    size.copy_from_slice(&rest[LZMA_SHAPE_LEN..LzmaHeader::LEN]);
+    let size = u64::from_le_bytes(size);
+    size == u64::MAX || (1 << 16..=u64::from(u32::MAX)).contains(&size)
 }
 
 /// One place in the image where a stream signature matched.

@@ -28,7 +28,8 @@ Fixed:
   exports at base 0 with no room for `.bss`, so it found 924 of 10464 on Alpine's armv7 7.3.9 kernel. It now places the image at the table's `_text` and sizes memory to `_end`.
 - `PayloadScan` missed an `.lzma` stream whose Properties byte is not `0x5d` or whose dictionary is not a multiple of
   16 MiB, which is what an OpenWrt MIPS kernel carries (lc 1, lp 2, pb 2, 8 MiB). It now also reports a 13-byte header
-  of that shape (`signature_len` 5).
+  of that shape (`signature_len` 5), with a Properties byte other than 0 and a stated size that is unknown or from
+  64 KiB to below 4 GiB, so that tables in an uncompressed image do not fill the candidate cap.
 - `Ksymtab` reads CRC slots of pointer width (an `unsigned long` up to v4.9; 8 bytes on a 64-bit kernel). Before, the
   search reported `CrcState::Unrecognised` and no CRC on such a kernel.
 - `Ksymtab::stray_entries` no longer counts a run of pairs of pointers into the names block whose first word is itself

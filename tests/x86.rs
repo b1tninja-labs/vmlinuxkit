@@ -396,12 +396,28 @@ fn x86_real_file_tool() {
         n => n,
     };
     assert_eq!(tool, want);
-    if text.contains("handover offset ") {
-        assert_eq!(
-            u64::from(s.handover_offset.unwrap()),
-            num(after("handover offset "))
-        );
-    }
+    // `file` prints the handover offset, the flags and the sizes only when they are set, so absence is compared too.
+    let printed = |key: &str| text.contains(key).then(|| num(after(key)));
+    let set = |v: Option<u32>| v.filter(|&n| n != 0).map(u64::from);
+    assert_eq!(set(s.handover_offset), printed("handover offset "));
+    assert_eq!(set(s.cmdline_size), printed("max cmdline size "));
+    assert_eq!(set(s.init_size), printed("init_size "));
+    let has = |key: &str| text.contains(&format!(", {key},")) || text.trim().ends_with(key);
+    assert_eq!(s.relocatable == Some(true), has("relocatable"));
+    let x = s.xloadflags;
+    let flag = |f: fn(vmlinuxkit::XLoadFlags) -> bool| x.is_some_and(f);
+    assert_eq!(flag(|x| x.kernel_64), has("legacy 64-bit entry point"));
+    assert_eq!(flag(|x| x.can_be_loaded_above_4g), has("can be above 4G"));
+    assert_eq!(
+        flag(|x| x.efi_handover_32),
+        has("32-bit EFI handoff entry point")
+    );
+    assert_eq!(
+        flag(|x| x.efi_handover_64),
+        has("64-bit EFI handoff entry point")
+    );
+    assert_eq!(flag(|x| x.efi_kexec), has("EFI kexec boot support"));
+    assert_eq!(flag(|x| x.raw & 0x20 != 0), has("xloadflags bit 5"));
 }
 
 /// A bzImage with the loader bytes `type_of_loader`, `ext_loader_ver` (0x226) and `ext_loader_type` (0x227).

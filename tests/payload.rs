@@ -400,9 +400,11 @@ fn payload_sniff_scan_lzma_shape() {
     assert_eq!(at(&h, 8).len(), 1);
     // Each condition on its own: Properties above 224, a dictionary below 2^16, one that is not 2^n or 2^n + 2^(n-1),
     // zero, and a header cut short.
-    let mut h = hdr;
-    h[0] = 225;
-    assert_eq!(at(&h, 8), []);
+    for prop in [0, 225] {
+        let mut h = hdr;
+        h[0] = prop;
+        assert_eq!(at(&h, 8), [], "{prop}");
+    }
     for dict in [0x8000u32, 0x0090_0000, 0, 0x0080_0001, u32::MAX] {
         let mut h = hdr;
         h[1..5].copy_from_slice(&dict.to_le_bytes());
@@ -410,6 +412,34 @@ fn payload_sniff_scan_lzma_shape() {
     }
     assert_eq!(at(&hdr[..12], 0), []);
     assert_eq!(at(&hdr, 0).len(), 1);
+    // The Uncompressed Size: unknown (above), or from 64 KiB to 2^32 - 1.
+    let sized = |n: u64| {
+        let mut h = hdr;
+        h[5..].copy_from_slice(&n.to_le_bytes());
+        at(&h, 8).len()
+    };
+    for n in [1 << 16, 21_959_684, u64::from(u32::MAX)] {
+        assert_eq!(sized(n), 1, "{n}");
+    }
+    for n in [0, 4, (1 << 16) - 1, 1 << 32, u64::MAX - 1] {
+        assert_eq!(sized(n), 0, "{n}");
+    }
+}
+
+/// Table data that has the Properties and Dictionary Size of an `.lzma` header (a byte and a little-endian 2^16, over
+/// and over, as in a real arm64 `Image`) is not reported, so it cannot use up the cap before a real stream.
+#[test]
+fn payload_sniff_scan_lzma_shape_tables_do_not_fill_the_cap() {
+    // Two kinds of noise, more of each than the cap: a stated size that is no kernel's, and a zero Properties byte.
+    let mut img: Vec<u8> =
+        [0x10, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00].repeat(MAX_CANDIDATES + 100);
+    img.extend([0, 0, 0, 0, 2, 0, 0, 0x0d, 0, 0, 0, 0, 0].repeat(MAX_CANDIDATES + 100));
+    let at = img.len();
+    img.extend_from_slice(EMIT[0].0);
+    let mut scan = PayloadScan::new(&img);
+    let got: Vec<Candidate> = scan.by_ref().collect();
+    assert!(!scan.capped());
+    assert_eq!(got.iter().map(|c| c.offset).collect::<Vec<_>>(), [at]);
 }
 
 /// The scan on a kernel that is not an x86 bzImage with a header-located payload (an ARM `zImage`, a stub whose header
