@@ -9,6 +9,14 @@ Added:
   lines in `--text`. The arm64 `load offset` and ELF `entry point` lines of `--text` are now part of that block, and an
   ELF file with a zero `e_entry` no longer prints one.
 
+Changed:
+
+- `Evidence::pointer_bytes` is 0 when nothing in the image settles the width, and the new `Evidence::pointer_source`
+  (`PointerSource`) says what did. A raw place-relative table reads the same with either width; before, one was
+  reported (s390x 7.3.10 with base `0x100000` as 4-byte). Now the machine name of `init_uts_ns` settles it.
+  `rebuild_elf` of such an image without it needs `RebuildOptions::bits` (`RebuildError::NoWidth`); the CLI writes
+  `"pointer_bytes":null` and `pointer_width_from`.
+
 Fixed:
 
 - `KernelBase` no longer reports `_stext` as the link base when a table has no `_text` (Debian's armhf kernel:

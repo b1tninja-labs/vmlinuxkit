@@ -849,7 +849,7 @@ Three real disagreements with the code, each fixed with a synthetic test (`kalls
 
 One difference between a table and a map: `scripts/kallsyms.c` v6.1.175 (git.kernel.org `plain/`, read this session), `is_ignored_symbol`, leaves out names containing `.long_branch.` or `.plt_branch.` (ppc stubs) and the exact names `_SDA_BASE_` and `_SDA2_BASE_`; `kallsyms_system_map` now excludes them (31 at ppc64le 6.1.175, none at 5.10.180 or 7.3.10).
 
-Not settled: the width of a raw place-relative table (s390x 7.3.10 with the base `0x100000` reads as 4-byte pointers, `hypotheses: 2`, wrong for a 64-bit kernel; without a base it reads 8). No config of the Alpine ppc64le kernels selects `CONFIG_MODULE_REL_CRCS`, so the powerpc place-relative CRC form (and User-Mode Linux's) has no real kernel; the s390x 5.10.180 kernel is the one place-relative CRC kernel. `Arch` has no PowerPC or s390 variant (`machine-0x0015` for ppc64le), and the s390 boot image is `unknown`.
+The width of a raw place-relative table is not in the table itself (see "Pointer width" below). No config of the Alpine ppc64le kernels selects `CONFIG_MODULE_REL_CRCS`, so the powerpc place-relative CRC form (and User-Mode Linux's) has no real kernel; the s390x 5.10.180 kernel is the one place-relative CRC kernel. `Arch` has no PowerPC or s390 variant (`machine-0x0015` for ppc64le), and the s390 boot image is `unknown`.
 
 ## Load address and entry in the command-line tool
 
@@ -873,3 +873,25 @@ Read for `cli.boot`, from the pinned copy of the kernel documentation at tag **v
 - **ELF** (`D:\reference\elf`, `gabi`, `4.eheader`): `e_entry` holds zero when the file has no entry point.
 - **uImage and FIT**: `ih_load`, `ih_ep` and the `load` and `entry` properties as stored (sources above). What U-Boot
   does with them for `kernel_noload` was not read.
+
+## Pointer width (2026-12-25)
+
+A place-relative `kallsyms_offsets` entry is 4 bytes whatever the pointer width, and from v7.0 every table is `.balign 4` (facts-kallsyms §1.1), so the tables of a raw image say nothing about the width. What else in the image does: `init_uts_ns.name.machine`, filled with `UTS_MACHINE` (`include/uapi/linux/utsname.h`, above). Read this session at tag v7.3 through raw.githubusercontent.com (a summarising fetcher):
+
+| Source | `UTS_MACHINE` |
+|---|---|
+| `Makefile` | `$(ARCH)`, passed to `scripts/mkcompile_h` |
+| `arch/s390/Makefile` | `s390x` |
+| `arch/x86/Makefile` | `i386` (`CONFIG_X86_32`), else `x86_64` |
+| `arch/arm64/Makefile` | `aarch64_be` or `aarch64` |
+| `arch/arm/Makefile` | not set, so `arm` |
+| `arch/powerpc/Makefile` | `ppc`, plus `64` (`CONFIG_PPC64`), plus `le` (little-endian) |
+| `arch/mips/Makefile` (also v4.6) | `mips` (`CONFIG_32BIT`), `mips64` (`CONFIG_64BIT`) |
+| `arch/riscv/Makefile` | `riscv$(BITS)` |
+| `arch/loongarch/Makefile` | `loongarch32` or `loongarch64` |
+| `arch/sparc/Makefile` | `sparc` or `sparc64` |
+| `arch/parisc/Makefile` | `parisc64` (`CONFIG_64BIT`), else not set |
+
+`parisc` is not mapped to a width (inferred: a 64-bit build from `ARCH=parisc` in an older tree would carry it). `arch/powerpc/Makefile` at v4.6 sets it from `$(OLDARCH)`; the values of that variable were not read. A machine that is not listed, or two structures that disagree, settle nothing. Old trees of the other architectures were not read; the name is used only when the tables tie.
+
+Observed (ELF class or `System.map` agreeing): s390x 7.3.10, 6.1.175, 5.10.180 and 5.4.143 `s390x`; Debian MIPS32 `mips`; Debian amd64 `x86_64`; ppc64le `ppc64le`; arm64 `aarch64`; RISC-V `riscv64`; LoongArch `loongarch64`; armv7 4.19, 5.4 and 7.3 `arm`. Every `init_uts_ns`-shaped structure in each of those images names the same machine.

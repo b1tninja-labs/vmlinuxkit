@@ -4,10 +4,11 @@
 
 use super::{
     AddressEncoding, AddressTable, Evidence, Kallsyms, KallsymsError, Layout, MAX_SYMBOLS,
-    MIN_SYMBOLS, Mapping, Names, SeqsCheck, TableOffsets, Tokens, record, signed,
+    MIN_SYMBOLS, Mapping, Names, PointerSource, SeqsCheck, TableOffsets, Tokens, record, signed,
 };
 use crate::Endian;
 use crate::bytes::{u16_e, u32_e, u64_e};
+use crate::uts::find_uts_names;
 use crate::vmlinux::Vmlinux;
 use core::cmp::Ordering;
 
@@ -105,12 +106,11 @@ pub(super) fn find(d: &[u8], base: Option<u64>) -> Result<Kallsyms<'_>, Kallsyms
         Some(Endian::Big) => &[Endian::Big],
         None => &[Endian::Little, Endian::Big],
     };
-    // A raw image does not say its width: the wider one first, unless the caller's base is a 32-bit
-    // address. A place-relative table alone cannot tell the two apart.
+    // A raw image does not say its width: both are tried, the wider first, so that it is the reading kept when
+    // nothing tells them apart (`Search::settle_width`).
     let pointers: &[u8] = match elf.as_ref().map(|v| v.header().bits) {
         Some(64) => &[8],
         Some(_) => &[4],
-        None if base.is_some_and(|b| u32::try_from(b).is_ok()) => &[4, 8],
         None => &[8, 4],
     };
     let image = Image { d, elf, base };
@@ -150,6 +150,27 @@ pub(super) fn find(d: &[u8], base: Option<u64>) -> Result<Kallsyms<'_>, Kallsyms
         }
     }
     Err(error)
+}
+
+/// The pointer width of the kernel that `UTS_MACHINE` names, for the names the arch Makefiles set
+/// (`docs/sources.md`, "Pointer width"). `parisc` is left out: not only 32-bit kernels can have it.
+fn width_of_machine(machine: &[u8]) -> Option<u8> {
+    match machine {
+        b"x86_64" | b"aarch64" | b"aarch64_be" | b"ppc64" | b"ppc64le" | b"mips64" | b"riscv64"
+        | b"loongarch64" | b"s390x" | b"parisc64" | b"sparc64" => Some(8),
+        b"i386" | b"arm" | b"ppc" | b"ppcle" | b"mips" | b"riscv32" | b"loongarch32" | b"sparc" => {
+            Some(4)
+        }
+        _ => None,
+    }
+}
+
+/// The width every `init_uts_ns`-shaped structure of the image names; `None` when there is none, one names a
+/// machine not listed, or two disagree. One pass over the image.
+fn machine_width(d: &[u8]) -> Option<u8> {
+    let mut names = find_uts_names(d).map(|u| width_of_machine(u.machine));
+    let first = names.next()??;
+    names.all(|w| w == Some(first)).then_some(first)
 }
 
 /// Rule of `kallsyms_token_index`: 256 `u16`, the first 0, each at least one more than the one before.
@@ -286,7 +307,8 @@ struct Best {
     rank: (u8, bool, bool, bool),
     hypothesis: Hypothesis,
     seqs: SeqsCheck,
-    mapping: Mapping,
+    /// The first hypothesis of the same rank that reads the other pointer width.
+    other_width: Option<Hypothesis>,
     /// Another hypothesis of the same rank decodes other addresses.
     tied: bool,
 }
@@ -531,10 +553,21 @@ impl<'a> Search<'_, 'a> {
             });
         }
         Ok(best.map(|b| {
-            let h = b.hypothesis;
-            let relative_base = h
-                .base_at
-                .and_then(|at| read_uint(self.image.d, at, self.e, h.pointer));
+            let (h, pointer_source) = self.settle_width(core, &b);
+            let stored = |h: &Hypothesis| {
+                h.base_at
+                    .and_then(|at| read_uint(self.image.d, at, self.e, h.pointer))
+            };
+            let undetermined = pointer_source == PointerSource::Undetermined;
+            // Two widths that read different words give no word to report.
+            let relative_base = stored(&h).filter(|&word| {
+                !undetermined || b.other_width.as_ref().and_then(stored) == Some(word)
+            });
+            let mapping = match h.table {
+                AddressTable::Place { at, .. } => self.image.delta(at).1,
+                AddressTable::Base { base, .. } if stored(&h) != Some(base) => Mapping::CallerBase,
+                _ => Mapping::Stored,
+            };
             Kallsyms {
                 image: self.image.d,
                 tokens: *self.tokens,
@@ -556,15 +589,43 @@ impl<'a> Search<'_, 'a> {
                     layout: h.layout,
                     encoding: h.encoding,
                     endian: self.e,
-                    pointer_bytes: h.pointer,
+                    pointer_bytes: if undetermined { 0 } else { h.pointer },
+                    pointer_source,
                     count_bytes: core.names.marker_bytes,
                     seqs: b.seqs,
                     relative_base,
-                    mapping: b.mapping,
+                    mapping,
                     hypotheses: passed,
                 },
             }
         }))
+    }
+
+    /// The reading to keep and what settled its pointer width. A place-relative table holds 32-bit offsets
+    /// whatever the width, so in a raw image both widths pass with the same addresses; the machine name the
+    /// image holds is the other evidence there is.
+    fn settle_width(&self, core: &Core, best: &Best) -> (Hypothesis, PointerSource) {
+        let h = best.hypothesis;
+        if let Some(other) = best.other_width {
+            return match machine_width(self.image.d) {
+                Some(w) if w == other.pointer => (other, PointerSource::UtsMachine),
+                Some(_) => (h, PointerSource::UtsMachine),
+                None => (h, PointerSource::Undetermined),
+            };
+        }
+        let source = if self.image.elf.is_some() {
+            PointerSource::ElfClass
+        } else if core.names.marker_bytes == 8 {
+            PointerSource::CountFields
+        } else if h.layout == Layout::CountFirst
+            && h.encoding == AddressEncoding::PlaceRelative
+            && self.image.base.is_some_and(|b| u32::try_from(b).is_err())
+        {
+            PointerSource::CallerBase
+        } else {
+            PointerSource::AddressTable
+        };
+        (h, source)
     }
 
     /// v6.4 on: the table follows the token index.
@@ -794,24 +855,16 @@ impl<'a> Search<'_, 'a> {
                 if !b.tied {
                     b.tied = !self.same_addresses(core, &b.hypothesis, &h, budget)?;
                 }
+                if b.other_width.is_none() && b.hypothesis.pointer != h.pointer {
+                    b.other_width = Some(h);
+                }
             }
             _ => {
-                let mapping = match h.table {
-                    AddressTable::Place { at, .. } => self.image.delta(at).1,
-                    AddressTable::Base { base, .. }
-                        if h.base_at
-                            .and_then(|at| read_uint(self.image.d, at, self.e, h.pointer))
-                            != Some(base) =>
-                    {
-                        Mapping::CallerBase
-                    }
-                    _ => Mapping::Stored,
-                };
                 *best = Some(Best {
                     rank,
                     hypothesis: h,
                     seqs,
-                    mapping,
+                    other_width: None,
                     tied: false,
                 });
             }
