@@ -4,6 +4,11 @@
 
 Fixed:
 
+- `KernelBase` no longer reports `_stext` as the link base when a table has no `_text` (Debian's armhf kernel:
+  `0xc0300000`, above the image's start). It now says nothing, and `rebuild_elf` of such a raw image asks for a base
+  (`NoBase`) in place of putting the image at `_stext`.
+- `ARM_PAGE_OFFSETS` and `ARM_TEXT_OFFSETS` list the values a 32-bit ARM configuration can link `_text` at; the arm
+  entry of `DEFAULT_BASES` is the default one only.
 - `--recover` on a raw 32-bit image that stores absolute kallsyms addresses (a 32-bit ARM `arch/arm/boot/Image`) searched the
   exports at base 0 with no room for `.bss`, so it found 924 of 10464 on Alpine's armv7 7.3.9 kernel. It now places the image at the table's `_text` and sizes memory to `_end`.
 - `PayloadScan` missed an `.lzma` stream whose Properties byte is not `0x5d` or whose dictionary is not a multiple of

@@ -26,7 +26,7 @@ pub enum BaseMethod {
     ProgramHeaders,
     /// The x86 setup header's `pref_address` (`LOAD_PHYSICAL_ADDR`) added to the mapping constant.
     SetupHeader,
-    /// The `_text` (or `_stext`) symbol of a `kallsyms` table found by search.
+    /// The `_text` symbol of a `kallsyms` table found by search.
     SymbolText,
 }
 
@@ -92,8 +92,10 @@ impl KernelBase {
     }
 
     /// The address of `_text` in a recovered table. `None` when the table's addresses are offsets into a raw
-    /// image ([`Mapping::ImageRelative`]) or echo a base the caller gave ([`Mapping::CallerBase`]), or when
-    /// the address is zero or not page-aligned.
+    /// image ([`Mapping::ImageRelative`]) or echo a base the caller gave ([`Mapping::CallerBase`]), when the
+    /// address is zero or not page-aligned, or when the table has no `_text`. `_stext` is not taken in its
+    /// place: a kernel built without `KALLSYMS_ALL` lists symbols from `_stext` on and so drops a `_text` that
+    /// lies below it, and on 32-bit ARM the two are up to a megabyte apart.
     #[must_use]
     pub fn from_symbols(k: &Kallsyms<'_>) -> Option<Self> {
         let e = k.evidence();
@@ -101,7 +103,8 @@ impl KernelBase {
             return None;
         }
         let vaddr = k
-            .text_address()
+            .lookup(b"_text")
+            .map(|s| s.address)
             .filter(|&a| a != 0 && a % TEXT_ALIGN == 0)?;
         Some(Self {
             vaddr,
@@ -166,7 +169,9 @@ const fn default_base(
 
 /// x86: `CONFIG_PHYSICAL_START` 0x1000000 (and `CONFIG_PAGE_OFFSET` 0xC0000000 for 32-bit), read at v6.12 and
 /// v6.18. arm64: `KIMAGE_VADDR` with 48-bit virtual addresses and no KASAN, read at v5.4 to v6.18; it moved at
-/// v5.17 and v6.5. arm: `PAGE_OFFSET` 0xC0000000 plus `TEXT_OFFSET` 0x8000, read at v6.12 and v6.18.
+/// v5.17 and v6.5. arm: `PAGE_OFFSET` 0xC0000000 plus `TEXT_OFFSET` 0x8000, read at v4.19 to v7.3. Both halves of
+/// the arm value are configuration choices that distributions change: [`ARM_PAGE_OFFSETS`] and
+/// [`ARM_TEXT_OFFSETS`].
 pub const DEFAULT_BASES: [DefaultBase; 6] = [
     default_base(Arch::X86, 64, 0xffff_ffff_8100_0000, None, None),
     default_base(Arch::X86, 32, 0xc100_0000, None, None),
@@ -187,3 +192,13 @@ pub const DEFAULT_BASES: [DefaultBase; 6] = [
     default_base(Arch::Arm64, 64, 0xffff_8000_8000_0000, Some((6, 5)), None),
     default_base(Arch::Arm, 32, 0xc000_8000, None, None),
 ];
+
+/// Every `CONFIG_PAGE_OFFSET` a 32-bit ARM kernel with an MMU can be configured with, one per "Memory split"
+/// choice (`VMSPLIT_1G`, `2G`, `3G_OPT`, `3G`). 32-bit ARM links `_text` at one of these plus one of
+/// [`ARM_TEXT_OFFSETS`].
+pub const ARM_PAGE_OFFSETS: [u64; 4] = [0x4000_0000, 0x8000_0000, 0xb000_0000, 0xc000_0000];
+
+/// Every `TEXT_OFFSET` of `arch/arm/Makefile`: `0x8000` unless a platform option moves it (`0x108000` Realtek;
+/// `0x208000` SA1111, Meson, and Qualcomm's `MSM8x60` and `MSM8960` or, later, `ARCH_QCOM_RESERVE_SMEM`;
+/// `0x308000` Axxia). A multiplatform kernel takes the offset of any such platform it includes.
+pub const ARM_TEXT_OFFSETS: [u64; 4] = [0x8000, 0x0010_8000, 0x0020_8000, 0x0030_8000];

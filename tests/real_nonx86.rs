@@ -9,9 +9,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use vmlinuxkit::{
-    AddressEncoding, Arch, ArmEra, BaseMethod, Compression, DEFAULT_BASES, Endian, GzipMember,
-    Kallsyms, KernelBase, Kind, KsymImage, Ksymtab, LoongArchHeader, Mapping, PageSize,
-    PayloadScan, Vmlinux, ZbootHeader, arm_inflated_size, crc32, find_banner, identify,
+    ARM_PAGE_OFFSETS, ARM_TEXT_OFFSETS, AddressEncoding, Arch, ArmEra, BaseMethod, Compression,
+    DEFAULT_BASES, Endian, GzipMember, Kallsyms, KernelBase, Kind, KsymImage, Ksymtab,
+    LoongArchHeader, Mapping, PageSize, PayloadScan, Vmlinux, ZbootHeader, arm_inflated_size,
+    crc32, find_banner, identify,
 };
 
 /// The labels of the tables themselves, which the generator leaves out of the table up to v6.3.
@@ -623,4 +624,49 @@ fn mips_be_real() {
     );
     let b = find_banner(&elf).expect("banner");
     assert_eq!(b.release, "4.19.0-21-4kc-malta".as_bytes());
+}
+
+/// `vmlinux.base` against every kernel with a `System.map`. `VMLINUXKIT_REAL_BASE_CASES` is a `;`-separated list
+/// of `image=map`, or `image=map=none` where the image states no base. An image is an ELF `vmlinux`, a `bzImage`, or
+/// the kernel a compressed wrapper inflates to. A 32-bit ARM `_text` must also be one of [`ARM_PAGE_OFFSETS`] plus
+/// one of [`ARM_TEXT_OFFSETS`].
+#[test]
+#[ignore = "vmlinux.base real inputs: set VMLINUXKIT_REAL_BASE_CASES"]
+fn vmlinux_base_cases_real() {
+    let cases =
+        std::env::var("VMLINUXKIT_REAL_BASE_CASES").expect("set VMLINUXKIT_REAL_BASE_CASES");
+    let mut failed = Vec::new();
+    for case in cases.split(';').filter(|c| !c.trim().is_empty()) {
+        let mut f = case.trim().split('=');
+        let (image, map) = (f.next().unwrap(), f.next().expect("image=map"));
+        let none = f.next() == Some("none");
+        let data = std::fs::read(image).unwrap_or_else(|e| panic!("{image}: {e}"));
+        let text = std::fs::read_to_string(map).unwrap_or_else(|e| panic!("{map}: {e}"));
+        let want = text
+            .lines()
+            .find_map(|l| {
+                let mut f = l.split_whitespace();
+                let (a, _, n) = (f.next()?, f.next()?, f.next()?);
+                (n == "_text").then(|| u64::from_str_radix(a, 16).unwrap())
+            })
+            .unwrap_or_else(|| panic!("_text in {map}"));
+        let got = KernelBase::find(&data);
+        println!("{image}: _text {want:#x}, {got:x?}");
+        // A raw 32-bit ARM `Image`: its `_text` is a split plus a text offset.
+        let arm = got.is_some_and(|b| b.method == BaseMethod::SymbolText && b.bits == 32);
+        if arm {
+            let tabled = ARM_PAGE_OFFSETS
+                .iter()
+                .any(|p| ARM_TEXT_OFFSETS.iter().any(|t| p + t == want));
+            assert!(tabled, "{image}: {want:#x} is not a documented arm base");
+        }
+        let ok = match got {
+            Some(b) => !none && b.vaddr == want,
+            None => none,
+        };
+        if !ok {
+            failed.push(image.to_string());
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }

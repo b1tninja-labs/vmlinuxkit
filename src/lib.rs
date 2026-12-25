@@ -48,7 +48,9 @@ mod zstd;
 pub use agree::{Agreement, VersionAgreement, version_agreement};
 pub use arm::{AppendedDtb, ArmEra, ArmZImage, arm_inflated_size};
 pub use arm64::{Arm64Header, PageSize};
-pub use base::{BaseMethod, DEFAULT_BASES, DefaultBase, KernelBase};
+pub use base::{
+    ARM_PAGE_OFFSETS, ARM_TEXT_OFFSETS, BaseMethod, DEFAULT_BASES, DefaultBase, KernelBase,
+};
 pub use bytes::Endian;
 pub use crc32::{Crc32, crc32};
 pub use decompress::{DecompressError, Decompressor, Output, PayloadError, decompress_into};

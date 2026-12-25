@@ -16,10 +16,10 @@ mod emit;
 use common::{Bz, put};
 use emit::{Encoding, Order, Spec, build, symbols, symbols_for};
 use vmlinuxkit::{
-    Arch, BaseMethod, DEFAULT_BASES, Error, Kallsyms, KernelBase, KnownNote, LinkBase, MAX_NAME,
-    MAX_NOTE_NAME, MAX_NOTE_SEGMENTS, MAX_NOTES, MAX_SECTIONS, Note, PT_LOAD, PT_NOTE, SHN_ABS,
-    SHN_XINDEX, SHT_NOBITS, SHT_STRTAB, SHT_SYMTAB, SHT_SYMTAB_SHNDX, Section, Sections, Vmlinux,
-    X86Setup,
+    ARM_PAGE_OFFSETS, ARM_TEXT_OFFSETS, Arch, BaseMethod, DEFAULT_BASES, Error, Kallsyms,
+    KernelBase, KnownNote, LinkBase, MAX_NAME, MAX_NOTE_NAME, MAX_NOTE_SEGMENTS, MAX_NOTES,
+    MAX_SECTIONS, Note, PT_LOAD, PT_NOTE, SHN_ABS, SHN_XINDEX, SHT_NOBITS, SHT_STRTAB, SHT_SYMTAB,
+    SHT_SYMTAB_SHNDX, Section, Sections, Vmlinux, X86Setup,
 };
 
 struct Phdr {
@@ -683,6 +683,28 @@ fn vmlinux_base() {
             "{encoding:?}"
         );
     }
+    // A table without `_text` (a kernel without `KALLSYMS_ALL` whose `_stext` is above it, as Debian's armhf
+    // kernel) states no base, although its `_stext` is found and page-aligned.
+    let mut syms = symbols(300, 0xc030_0000, false);
+    syms.retain(|s| s.name != "_text");
+    for s in &mut syms {
+        s.name.truncate(100);
+    }
+    let spec = Spec {
+        order: Order::CountFirst,
+        encoding: Encoding::BaseRelative,
+        seqs: false,
+        pointer: 4,
+        elf: false,
+        base: 0xc030_0000,
+        ..Spec::v7()
+    };
+    let no_text = build(&spec, &syms).image;
+    let k = Kallsyms::find(&no_text).unwrap();
+    assert_eq!(k.text_address(), Some(0xc030_0000));
+    assert_eq!(KernelBase::from_symbols(&k), None);
+    assert_eq!(KernelBase::find(&no_text), None);
+
     // A v7.0 ELF file: the headers answer, and the table agrees.
     let spec = Spec::v7();
     let elf = build(&spec, &symbols_for(&spec)).image;
@@ -769,6 +791,17 @@ fn vmlinux_base() {
             (Arch::Arm64, 64, page_end + g2, Some((6, 5)), None),
             (Arch::Arm, 32, 0xc000_0000 + 0x8000, None, None),
         ]
+    );
+    // arm: the four memory splits (1G, 2G, 3G_OPT, 3G) and the text offsets of `arch/arm/Makefile`; the default
+    // is the 3G split with the plain offset.
+    assert_eq!(
+        ARM_PAGE_OFFSETS,
+        [0x4000_0000, 0x8000_0000, 0xb000_0000, 0xc000_0000]
+    );
+    assert_eq!(ARM_TEXT_OFFSETS, [0x8000, 0x10_8000, 0x20_8000, 0x30_8000]);
+    assert_eq!(
+        DEFAULT_BASES[5].vaddr,
+        ARM_PAGE_OFFSETS[3] + ARM_TEXT_OFFSETS[0]
     );
 }
 
