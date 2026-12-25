@@ -744,6 +744,15 @@ Each file was fetched once with `curl` from the vendor's own mirror into its own
 - **`file(1)` as a second reader.** file-5.48 in the Arch WSL distro prints the setup header of a bzImage ("setup size 512*N, syssize, protocol, from protected-mode code at offset X Y bytes <FMT> compressed, handover offset"); `x86_real_file_tool` compares it with the crate (see `x86.real` in `ROADMAP.md`). `file` cuts the version string at a limit of its own (5 bytes short on Rocky).
 - **Tools on this machine.** `xz` and `bzip2` (Git for Windows), python 3.14 `lzma`, `bz2`, `zlib`, `compression.zstd`; in the Arch WSL distro `xz`, `bzip2`, `lz4`, `zstd`, `objdump`, `objcopy` and `file`. No `lzop` or `ukify` anywhere.
 - **Not found.** A kernel whose payload is **bzip2** or **lzo** (only chance matches in the other kernels), an arm64 compressed `Image.gz` or zboot, a second lz4 vendor. Slackware's `huge.s/bzImage` paths I tried returned 404 on two mirrors, so no Slackware kernel was read.
+
+## Scan and file(1) pass (2026-12-25)
+
+No download. The inputs were those already under `D:\temp\claude\vmk-*`: 23 x86 bzImages (Debian 4.19 cloud, 11, 12 amd64 and i386, 13; Alpine 4.4.59 x86 and x86-64, 4.19.118 x86 and x86-64, 5.15, 6.1, 6.12, 6.18, 7.3.7, 7.3.10; two Android emulator kernels; Docker Desktop; openSUSE Leap; Rocky 9; OpenWrt; Tiny Core; the bzImage of the Fedora UKI) and the arm64 `Image` files of Alpine 7.3.9 and 4.19.118 and the 7.3.9 zboot. No new source was read; the facts used are those already recorded here.
+
+- `file(1)` 5.47 (Git for Windows) and 5.48 (Arch WSL) print the same line for every one.
+- Every `PayloadScan` candidate was handed to an external decoder (python `zlib`, `lzma`, `bz2`, `compression.zstd`; `lz4 -d` in Arch WSL; no `lzop` exists here, so `89 4c 5a` candidates were not decoded).
+- The `.lzma` shape rule before this pass: 156 to 2699 candidates per x86 image, and the cap of 4096 reached on the arm64 7.3.9 `Image`, the riscv64 `Image` and the loongarch64 `Image`, so the end of those images was never searched. The noise is words in tables: `00 | 00 00 00 02 | 00 00 0d 00 00 00 00 00` reads as Properties 0, a 32 MiB dictionary and a size of 0xd0000. After the two added conditions: at most 89 per x86 image, at most 2132 on the others. The conditions are this crate's choice, not the format's: `compfmt` `lzma-file-format` 1.1.1 to 1.1.3 allows Properties 0 and any size.
+
 ## Ground truth for symbol recovery (2026-12-19)
 
 Six x86-64 kernels of the Alpine Linux distribution, each the same build's `vmlinuz`, `System.map` (package `linux-<flavor>`, `/boot`) and `Module.symvers` (package `linux-<flavor>-dev`, `/usr/src/linux-headers-*`), from the official mirror `dl-cdn.alpinelinux.org`, one file at a time into `D:\temp\claude\vmk-gt\`. Nothing was executed or mounted; `tar` unpacked the packages, and python `zlib` inflated the gzip payload of each `vmlinuz` to a `vmlinux`. None is in the repository.
