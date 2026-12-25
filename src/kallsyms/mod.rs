@@ -117,6 +117,25 @@ pub enum Mapping {
     ImageRelative,
 }
 
+/// What settled the pointer width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PointerSource {
+    /// The class of an ELF image.
+    ElfClass,
+    /// Count and marker fields of 8 bytes, which only 64-bit kernels up to v4.19 have.
+    CountFields,
+    /// The address table: no reading of the other width ranks as high.
+    AddressTable,
+    /// A raw place-relative table with a caller's base that does not fit 32 bits.
+    CallerBase,
+    /// The tables read the same with either width, and the machine name of every `init_uts_ns`-shaped structure in
+    /// the image (`UTS_MACHINE`, see `docs/sources.md`) names one.
+    UtsMachine,
+    /// The tables read the same with either width and no machine name settles it; `pointer_bytes` is 0.
+    Undetermined,
+}
+
 /// What the search saw, so that a result is never presented as a parsed field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -127,8 +146,11 @@ pub struct Evidence {
     pub encoding: AddressEncoding,
     /// Byte order of the tables.
     pub endian: Endian,
-    /// Pointer width in bytes (4 or 8).
+    /// Pointer width in bytes, 4 or 8, or 0 when nothing in the image settles it (see
+    /// [`Evidence::pointer_source`]). Addresses are then not cut to 32 bits.
     pub pointer_bytes: u8,
+    /// What settled [`Evidence::pointer_bytes`].
+    pub pointer_source: PointerSource,
     /// Width of the count and marker fields: 4, or 8 on 64-bit kernels before v4.20.
     pub count_bytes: u8,
     /// The name-order check.

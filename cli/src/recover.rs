@@ -9,9 +9,9 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 use vmlinuxkit::{
     AddressEncoding, Agreement, Arch, Banner, CrcState, Endian, EntryLayout, Error, IkConfig,
-    Kallsyms, KallsymsError, Kind, KsymImage, Ksymtab, Layout, Mapping, Method, Report, SeqsCheck,
-    Uki, UtsName, VersionAgreement, Vmlinux, find_banner, find_ikconfig, find_uts_name,
-    find_uts_names, version_agreement,
+    Kallsyms, KallsymsError, Kind, KsymImage, Ksymtab, Layout, Mapping, Method, PointerSource,
+    Report, SeqsCheck, Uki, UtsName, VersionAgreement, Vmlinux, find_banner, find_ikconfig,
+    find_uts_name, find_uts_names, version_agreement,
 };
 
 /// The most bytes of one recovered name that are written (`KSYM_NAME_LEN`). The search refuses longer names;
@@ -96,7 +96,11 @@ fn exports<'a>(
     let evidence = kallsyms.map(Kallsyms::evidence);
     let bits = r
         .bits
-        .or_else(|| evidence.map(|e| e.pointer_bytes * 8))
+        .or_else(|| {
+            evidence
+                .filter(|e| e.pointer_bytes != 0)
+                .map(|e| e.pointer_bytes * 8)
+        })
         .ok_or(NoExports::Unknown)?;
     let endian = r
         .endian
@@ -199,6 +203,18 @@ fn seqs_name(s: SeqsCheck) -> &'static str {
         SeqsCheck::Verified => "verified",
         SeqsCheck::Mismatch => "mismatch",
         SeqsCheck::Absent => "absent",
+        _ => "other",
+    }
+}
+
+fn pointer_source_name(s: PointerSource) -> &'static str {
+    match s {
+        PointerSource::ElfClass => "elf-class",
+        PointerSource::CountFields => "count-fields",
+        PointerSource::AddressTable => "address-table",
+        PointerSource::CallerBase => "caller-base",
+        PointerSource::UtsMachine => "uts-machine",
+        PointerSource::Undetermined => "nothing",
         _ => "other",
     }
 }
@@ -343,11 +359,15 @@ fn kallsyms_json(w: &mut impl Write, r: &Recovery<'_>, lists: Lists) -> io::Resu
     }
     let _ = write!(
         o,
-        ",\"evidence\":{{\"layout\":\"{}\",\"encoding\":\"{}\",\"endian\":\"{}\",\"pointer_bytes\":{},\"count_bytes\":{},\"name_index\":\"{}\",\"relative_base\":{},\"address_mapping\":\"{}\",\"address_hypotheses\":{},\"checks\":",
+        ",\"evidence\":{{\"layout\":\"{}\",\"encoding\":\"{}\",\"endian\":\"{}\",\"pointer_bytes\":{},\"pointer_width_from\":\"{}\",\"count_bytes\":{},\"name_index\":\"{}\",\"relative_base\":{},\"address_mapping\":\"{}\",\"address_hypotheses\":{},\"checks\":",
         layout_name(e.layout),
         encoding_name(e.encoding),
         endian_name(e.endian),
-        e.pointer_bytes,
+        match e.pointer_bytes {
+            0 => "null".to_string(),
+            n => n.to_string(),
+        },
+        pointer_source_name(e.pointer_source),
         e.count_bytes,
         seqs_name(e.seqs),
         e.relative_base
@@ -583,11 +603,15 @@ fn kallsyms_text(w: &mut impl Write, r: &Recovery<'_>, lists: Lists) -> io::Resu
     }
     writeln!(
         w,
-        "    layout: {}, {} addresses, {}-endian, {}-byte pointers, {}-byte counts",
+        "    layout: {}, {} addresses, {}-endian, {} (from {}), {}-byte counts",
         layout_name(e.layout),
         encoding_name(e.encoding),
         endian_name(e.endian),
-        e.pointer_bytes,
+        match e.pointer_bytes {
+            0 => "undetermined pointer width".to_string(),
+            n => format!("{n}-byte pointers"),
+        },
+        pointer_source_name(e.pointer_source),
         e.count_bytes
     )?;
     write!(w, "    addresses: {}", mapping_name(e.mapping))?;
@@ -616,7 +640,10 @@ fn kallsyms_text(w: &mut impl Write, r: &Recovery<'_>, lists: Lists) -> io::Resu
                 escape_bytes(s.kind.encode_utf8(&mut [0; 4]).as_bytes()),
                 escape_bytes(&name),
                 if cut { " (name truncated)" } else { "" },
-                width = usize::from(e.pointer_bytes) * 2
+                width = match e.pointer_bytes {
+                    4 => 8,
+                    _ => 16,
+                }
             )?;
         }
     }

@@ -9,8 +9,8 @@ use emit::{Built, Encoding, Order, Spec, Sym, build, symbols, symbols_for};
 use std::collections::BTreeMap;
 use vmlinuxkit::AddressEncoding as E;
 use vmlinuxkit::{
-    AddressEncoding, Endian, Kallsyms, KallsymsError, Layout, MIN_SYMBOLS, Mapping, SeqsCheck,
-    identify,
+    AddressEncoding, Endian, Kallsyms, KallsymsError, Layout, MIN_SYMBOLS, Mapping, PointerSource,
+    SeqsCheck, identify,
 };
 
 fn found(b: &Built) -> Kallsyms<'_> {
@@ -200,11 +200,13 @@ fn kallsyms_synthetic() {
             let spec = Spec { elf, ..spec };
             let b = build(&spec, &symbols_for(&spec));
             let name = format!("{name} (elf {elf})");
-            // A raw image with place-relative entries needs the base from the caller.
+            // A raw image with place-relative entries needs the base from the caller, and a machine name to
+            // settle its pointer width.
+            let image = with_machine(&b.image, machine_of(&spec));
             let k = if elf {
                 Kallsyms::find(&b.image)
             } else {
-                Kallsyms::find_with_base(&b.image, spec.base)
+                Kallsyms::find_with_base(&image, spec.base)
             };
             let k = k.unwrap_or_else(|e| panic!("{name}: {e}"));
             check(&name, &b, &k);
@@ -479,14 +481,38 @@ fn kallsyms_decode() {
     }
 }
 
+/// `image` followed by an `init_uts_ns`-shaped name: six fields of 65 bytes, `sysname`, `nodename`, `release`,
+/// `version`, `machine`, `domainname` (`include/uapi/linux/utsname.h`).
+fn with_machine(image: &[u8], machine: &str) -> Vec<u8> {
+    let mut out = image.to_vec();
+    out.resize(out.len().next_multiple_of(8), 0);
+    for text in ["Linux", "host", "7.0.0", "#1 SMP", machine, "(none)"] {
+        let end = out.len() + 65;
+        out.extend_from_slice(text.as_bytes());
+        out.resize(end, 0);
+    }
+    out
+}
+
+fn machine_of(spec: &Spec) -> &'static str {
+    match (spec.pointer, spec.big_endian) {
+        (8, false) => "x86_64",
+        (8, true) => "s390x",
+        (_, false) => "arm",
+        (_, true) => "mips",
+    }
+}
+
 #[test]
 fn kallsyms_endian_width() {
-    for (name, spec, _) in variants() {
+    for (name, spec, encoding) in variants() {
         for elf in [true, false] {
             let spec = Spec { elf, ..spec };
             let b = build(&spec, &symbols_for(&spec));
-            let k = Kallsyms::find_with_base(&b.image, spec.base).unwrap();
+            let image = with_machine(&b.image, machine_of(&spec));
+            let k = Kallsyms::find_with_base(&image, spec.base).unwrap();
             let ev = k.evidence();
+            let name = format!("{name} (elf {elf})");
             let endian = if spec.big_endian {
                 Endian::Big
             } else {
@@ -496,6 +522,98 @@ fn kallsyms_endian_width() {
             assert_eq!(usize::from(ev.pointer_bytes), spec.pointer, "{name}");
             assert_eq!(usize::from(ev.count_bytes), spec.count, "{name}");
             assert!(ev.hypotheses >= 1);
+            // A raw place-relative table needs the machine name, unless the base is too wide for 32 bits.
+            let source = if elf {
+                PointerSource::ElfClass
+            } else if spec.count == 8 {
+                PointerSource::CountFields
+            } else if encoding == E::PlaceRelative && u32::try_from(spec.base).is_ok() {
+                PointerSource::UtsMachine
+            } else if encoding == E::PlaceRelative {
+                PointerSource::CallerBase
+            } else {
+                PointerSource::AddressTable
+            };
+            assert_eq!(ev.pointer_source, source, "{name}");
+            check(&name, &b, &k);
+        }
+    }
+}
+
+/// Raw place-relative images of either width, with their symbols.
+fn raw_place_relative() -> Vec<(Spec, Built)> {
+    [(4, false), (8, false), (4, true), (8, true)]
+        .into_iter()
+        .map(|(pointer, big_endian)| {
+            let spec = Spec {
+                elf: false,
+                pointer,
+                big_endian,
+                base: 0x10_0000,
+                ..Spec::v7()
+            };
+            (spec, build(&spec, &symbols(700, spec.base, false)))
+        })
+        .collect()
+}
+
+#[test]
+fn kallsyms_width_undetermined() {
+    for (spec, b) in raw_place_relative() {
+        let none = b.image.clone();
+        // A machine the arch Makefiles read do not fix the width of, two that disagree, and a structure that is
+        // not one.
+        let unknown = with_machine(&b.image, "parisc");
+        let two = with_machine(&with_machine(&b.image, "x86_64"), "i386");
+        let mixed = with_machine(&with_machine(&b.image, "x86_64"), "parisc");
+        let mut broken = with_machine(&b.image, machine_of(&spec));
+        let domain = broken.len() - 65;
+        broken[domain] = b'x';
+        for image in [none, unknown, two, mixed, broken] {
+            let k = Kallsyms::find_with_base(&image, spec.base).unwrap();
+            assert_eq!(k.evidence().pointer_bytes, 0);
+            assert_eq!(k.evidence().pointer_source, PointerSource::Undetermined);
+            check("undetermined", &b, &k);
+            // Without a base the addresses are image offsets, and the width is no better known.
+            let k = Kallsyms::find(&image).unwrap();
+            assert_eq!(k.evidence().pointer_bytes, 0);
+            assert_eq!(k.symbol(5).unwrap().address, b.syms[5].addr - spec.base);
+        }
+    }
+}
+
+#[test]
+fn kallsyms_width_from_machine() {
+    for (spec, b) in raw_place_relative() {
+        for (machine, width) in [("x86_64", 8), ("aarch64", 8), ("riscv32", 4), ("i386", 4)] {
+            let image = with_machine(&b.image, machine);
+            let k = Kallsyms::find_with_base(&image, spec.base).unwrap();
+            assert_eq!(k.evidence().pointer_bytes, width, "{machine}");
+            assert_eq!(k.evidence().pointer_source, PointerSource::UtsMachine);
+            // The name decides, not how the emitter laid the image out: the addresses are the same.
+            check(machine, &b, &k);
+        }
+    }
+}
+
+#[test]
+fn kallsyms_width_tables_before_machine() {
+    // An ELF class and an absolute table settle the width; a name that says otherwise does not move it.
+    for (name, spec, encoding) in variants() {
+        for elf in [true, false] {
+            if !elf && encoding == E::PlaceRelative {
+                continue;
+            }
+            let spec = Spec { elf, ..spec };
+            let b = build(&spec, &symbols_for(&spec));
+            let wrong = if spec.pointer == 8 { "arm" } else { "x86_64" };
+            let image = with_machine(&b.image, wrong);
+            let k = Kallsyms::find_with_base(&image, spec.base).unwrap();
+            assert_eq!(
+                usize::from(k.evidence().pointer_bytes),
+                spec.pointer,
+                "{name} (elf {elf})"
+            );
         }
     }
 }

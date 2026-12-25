@@ -11,7 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use vmlinuxkit::{
     AddressEncoding, Arch, ArmEra, BaseMethod, Compression, DEFAULT_BASES, Endian, GzipMember,
     Kallsyms, KernelBase, Kind, KsymImage, Ksymtab, LoongArchHeader, Mapping, PageSize,
-    PayloadScan, Vmlinux, ZbootHeader, arm_inflated_size, crc32, find_banner, identify,
+    PayloadScan, PointerSource, Vmlinux, ZbootHeader, arm_inflated_size, crc32, find_banner,
+    find_uts_names, identify,
 };
 
 /// The labels of the tables themselves, which the generator leaves out of the table up to v6.3.
@@ -541,8 +542,18 @@ fn s390x_real() {
         assert_eq!(k.evidence().relative_base, Some(0));
         assert_eq!(k.evidence().pointer_bytes, 8);
     } else {
-        // A raw place-relative table cannot tell 4 from 8 byte pointers; the caller's width decides.
+        // A raw place-relative table cannot tell 4 from 8 byte pointers: `init_uts_ns` names `s390x`.
         assert_eq!(k.evidence().encoding, AddressEncoding::PlaceRelative);
+        assert_eq!(k.evidence().pointer_bytes, 8);
+        assert_eq!(k.evidence().pointer_source, PointerSource::UtsMachine);
+        // The negative control: with the names spoiled, no width is stated.
+        let mut spoiled = image.clone();
+        for u in find_uts_names(&image) {
+            spoiled[u.offset] = b'X';
+        }
+        let k = Kallsyms::find_with_base(&spoiled, text).expect("a table");
+        assert_eq!(k.evidence().pointer_bytes, 0);
+        assert_eq!(k.evidence().pointer_source, PointerSource::Undetermined);
     }
     // Up to v6.3 the generator leaves the tables' own labels out of the table (`is_ignored_symbol`, docs/sources.md).
     let own = OWN_LABELS;

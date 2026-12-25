@@ -66,8 +66,8 @@ const STT_FUNC: u8 = 2;
 pub struct RebuildOptions {
     /// `e_machine`. Required for a raw image; for an ELF input it replaces the input's.
     pub machine: Option<u16>,
-    /// The ELF class of a raw image, 32 or 64. Default: the pointer width the `kallsyms` search saw, which for a
-    /// place-relative table of a raw image is a guess. An ELF input keeps its class.
+    /// The ELF class of a raw image, 32 or 64. Default: the pointer width the `kallsyms` search saw; when that is
+    /// undetermined, [`RebuildError::NoWidth`]. An ELF input keeps its class.
     pub bits: Option<u8>,
     /// The address of the first byte of a raw image. Default: the base given to [`Kallsyms::find_with_base`];
     /// 0 when the addresses are image offsets; otherwise the address of `_text` or `_stext`, which assumes that the
@@ -102,6 +102,8 @@ pub enum RebuildError {
     NoMachine,
     /// A raw image, no base and no `_text` symbol to take one from.
     NoBase,
+    /// A raw image whose pointer width the tables do not settle, and no [`RebuildOptions::bits`].
+    NoWidth,
     /// The symbol table stopped before the number of symbols it names.
     Incomplete,
     /// A class other than 32 or 64, or an `e_type` of a model that is not executable or shared.
@@ -130,6 +132,7 @@ impl fmt::Display for RebuildError {
             Self::Image(e) => write!(f, "the input ELF cannot be read: {e}"),
             Self::NoMachine => f.write_str("a raw image needs the machine to be given"),
             Self::NoBase => f.write_str("the address of the raw image is not known"),
+            Self::NoWidth => f.write_str("the pointer width of the raw image is not known"),
             Self::Incomplete => f.write_str("the symbol table ends before its symbol count"),
             Self::Class => f.write_str("the ELF class or type cannot be written"),
             Self::AddressRange { address } => {
@@ -459,7 +462,10 @@ fn raw_frame<'a>(
         memsz,
     }];
     Ok(Frame {
-        bits: options.bits.unwrap_or(evidence.pointer_bytes * 8),
+        bits: options
+            .bits
+            .or((evidence.pointer_bytes != 0).then(|| evidence.pointer_bytes * 8))
+            .ok_or(RebuildError::NoWidth)?,
         endian: evidence.endian,
         file_type: ElfType::Executable,
         machine,

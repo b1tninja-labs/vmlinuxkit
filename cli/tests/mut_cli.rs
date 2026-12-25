@@ -571,9 +571,25 @@ fn cli_kallsyms_evidence_names() {
         let f = scratch(&format!("ks-{name}.img"), &built.image);
         let path = f.to_str().unwrap();
         let json = String::from_utf8(run(&["--recover", path]).stdout).unwrap();
+        // A raw place-relative table without a base or a machine name does not say its width.
+        let (json_width, text_width) = if name == "raw-image-relative" {
+            (
+                "null,\"pointer_width_from\":\"nothing\"".to_string(),
+                "undetermined pointer width (from nothing)".to_string(),
+            )
+        } else {
+            let from = match name {
+                _ if spec.elf => "elf-class",
+                _ => "address-table",
+            };
+            (
+                format!("{},\"pointer_width_from\":\"{from}\"", spec.pointer),
+                format!("{}-byte pointers (from {from})", spec.pointer),
+            )
+        };
         let want = format!(
-            "\"layout\":\"{layout}\",\"encoding\":\"{encoding}\",\"endian\":\"{endian}\",\"pointer_bytes\":{},\"count_bytes\":{},\"name_index\":\"{index}\",",
-            spec.pointer, spec.count
+            "\"layout\":\"{layout}\",\"encoding\":\"{encoding}\",\"endian\":\"{endian}\",\"pointer_bytes\":{json_width},\"count_bytes\":{},\"name_index\":\"{index}\",",
+            spec.count
         );
         assert!(json.contains(&want), "{name}: missing {want} in {json}");
         assert!(
@@ -582,8 +598,8 @@ fn cli_kallsyms_evidence_names() {
         );
         let text = String::from_utf8(run(&["--text", "--recover", path]).stdout).unwrap();
         let want = format!(
-            "layout: {layout}, {encoding} addresses, {endian}-endian, {}-byte pointers, {}-byte counts",
-            spec.pointer, spec.count
+            "layout: {layout}, {encoding} addresses, {endian}-endian, {text_width}, {}-byte counts",
+            spec.count
         );
         assert!(text.contains(&want), "{name}: missing {want} in {text}");
         assert!(
@@ -826,6 +842,15 @@ fn pe_then_exports(machine: u16) -> (Vec<u8>, ksymtab::Image, u64) {
     }
     let spec = kallsyms::Spec::v7();
     file.extend_from_slice(&kallsyms::build(&spec, &kallsyms::symbols_for(&spec)).image);
+    // The raw place-relative table does not say its width; `init_uts_ns` names the machine, as in a kernel.
+    while file.len() % 8 != 0 {
+        file.push(0);
+    }
+    for text in ["Linux", "(none)", "7.0.0", "#1 SMP", "x86_64", "(none)"] {
+        let end = file.len() + 65;
+        file.extend_from_slice(text.as_bytes());
+        file.resize(end, 0);
+    }
     (file, img, at)
 }
 

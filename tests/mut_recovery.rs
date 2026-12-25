@@ -721,7 +721,7 @@ fn kallsyms_budget_grows_with_the_image() {
 }
 
 /// A raw image with a 64-bit base is read with 64-bit pointers, however alike the two readings of its
-/// place-relative table are.
+/// place-relative table are; a 32-bit base, or none, does not say the width.
 #[test]
 fn kallsyms_wide_base_means_wide_pointers() {
     let spec = kemit::Spec {
@@ -732,11 +732,15 @@ fn kallsyms_wide_base_means_wide_pointers() {
     let k = Kallsyms::find_with_base(&b.image, spec.base).unwrap();
     assert_eq!(k.evidence().pointer_bytes, 8);
     assert_eq!(k.symbol(0).unwrap().address, b.syms[0].addr);
-    // With no base the wider reading comes first as well, and the offsets it gives are not cut to 32 bits.
+    assert_eq!(
+        k.evidence().pointer_source,
+        vmlinuxkit::PointerSource::CallerBase
+    );
+    // With no base the width is not known, and the offsets are not cut to 32 bits.
     let k = Kallsyms::find(&b.image).unwrap();
-    assert_eq!(k.evidence().pointer_bytes, 8);
+    assert_eq!(k.evidence().pointer_bytes, 0);
     assert_eq!(k.evidence().mapping, vmlinuxkit::Mapping::ImageRelative);
-    // A 32-bit base the other way round.
+    // A 32-bit base could be either.
     let spec = kemit::Spec {
         elf: false,
         pointer: 4,
@@ -745,7 +749,8 @@ fn kallsyms_wide_base_means_wide_pointers() {
     };
     let b = kemit::build(&spec, &kemit::symbols_for(&spec));
     let k = Kallsyms::find_with_base(&b.image, spec.base).unwrap();
-    assert_eq!(k.evidence().pointer_bytes, 4);
+    assert_eq!(k.evidence().pointer_bytes, 0);
+    assert_eq!(k.symbol(0).unwrap().address, b.syms[0].addr);
 }
 
 /// A token table of the largest size the search accepts, in front of its index: the last string 512

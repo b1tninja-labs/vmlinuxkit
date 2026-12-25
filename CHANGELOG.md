@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+Changed:
+
+- `Evidence::pointer_bytes` is 0 when nothing in the image settles the width, and the new `Evidence::pointer_source`
+  (`PointerSource`) says what did. A raw place-relative table reads the same with either width; before, one was
+  reported (s390x 7.3.10 with base `0x100000` as 4-byte). Now the machine name of `init_uts_ns` settles it.
+  `rebuild_elf` of such an image without it needs `RebuildOptions::bits` (`RebuildError::NoWidth`); the CLI writes
+  `"pointer_bytes":null` and `pointer_width_from`.
+
 Fixed:
 
 - `--recover` on a raw 32-bit image that stores absolute kallsyms addresses (a 32-bit ARM `arch/arm/boot/Image`) searched the

@@ -622,7 +622,8 @@ fn rebuild_from_kallsyms() {
     };
     let b = built(&spec);
     let k = Kallsyms::find(&b.image).unwrap();
-    let out = rebuild_elf(&k, &options()).unwrap();
+    // The image holds no machine name, so the class is the caller's to say.
+    let out = rebuild_elf(&k, &wide_options()).unwrap();
     let elf = Vmlinux::parse(&out).unwrap();
     assert_eq!(elf.link_base().unwrap().vaddr, 0);
     assert_eq!(elf.entry(), 0);
@@ -708,6 +709,13 @@ fn rebuild_from_kallsyms_segments() {
     assert_eq!(rows(&out).len(), b.syms.len());
 }
 
+fn wide_options() -> RebuildOptions {
+    RebuildOptions {
+        bits: Some(64),
+        ..options()
+    }
+}
+
 /// A raw image whose `_text` is not its first byte: the caller's base places byte 0, not `_text`.
 #[test]
 fn rebuild_from_kallsyms_head() {
@@ -720,7 +728,7 @@ fn rebuild_from_kallsyms_head() {
         (Kallsyms::find_with_base(&b.image, spec.base), spec.base),
         (Kallsyms::find(&b.image), 0),
     ] {
-        let out = rebuild_elf(&k.unwrap(), &options()).unwrap();
+        let out = rebuild_elf(&k.unwrap(), &wide_options()).unwrap();
         let elf = Vmlinux::parse(&out).unwrap();
         assert_eq!(elf.link_base().unwrap().vaddr, base);
         assert_eq!(elf.entry(), base + 0x100);
@@ -932,4 +940,34 @@ fn rebuild_from_kallsyms_real() {
     let elf = Vmlinux::parse(&out).unwrap();
     assert_eq!(elf.link_base().unwrap().vaddr, load.vaddr);
     assert_eq!(elf.entry(), load.vaddr);
+}
+
+/// A raw place-relative image does not say its width: rebuilding needs the caller's `bits`.
+#[test]
+fn rebuild_needs_the_width_the_image_does_not_say() {
+    let spec = Spec {
+        elf: false,
+        base: 0x10_0000,
+        ..Spec::v7()
+    };
+    let raw = built(&spec);
+    let k = Kallsyms::find_with_base(&raw.image, spec.base).unwrap();
+    assert_eq!(k.evidence().pointer_bytes, 0);
+    let options = RebuildOptions {
+        machine: Some(22),
+        ..RebuildOptions::default()
+    };
+    assert_eq!(
+        ElfModel::from_kallsyms(&k, &options),
+        Err(RebuildError::NoWidth)
+    );
+    let model = ElfModel::from_kallsyms(
+        &k,
+        &RebuildOptions {
+            bits: Some(64),
+            ..options
+        },
+    )
+    .unwrap();
+    assert_eq!(model.bits, 64);
 }

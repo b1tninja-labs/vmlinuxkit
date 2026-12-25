@@ -70,7 +70,7 @@ pub use ikconfig::{
 };
 pub use kallsyms::{
     AddressEncoding, Evidence, Kallsyms, KallsymsError, Layout, MAX_SYMBOLS, MIN_SYMBOLS, Mapping,
-    Name, SeqsCheck, Symbol, TableOffsets,
+    Name, PointerSource, SeqsCheck, Symbol, TableOffsets,
 };
 pub use kernel_info::KernelInfo;
 pub use ksymtab::{
