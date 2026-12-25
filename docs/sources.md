@@ -821,3 +821,26 @@ Three real disagreements with the code, each fixed with a synthetic test (`kalls
 One difference between a table and a map: `scripts/kallsyms.c` v6.1.175 (git.kernel.org `plain/`, read this session), `is_ignored_symbol`, leaves out names containing `.long_branch.` or `.plt_branch.` (ppc stubs) and the exact names `_SDA_BASE_` and `_SDA2_BASE_`; `kallsyms_system_map` now excludes them (31 at ppc64le 6.1.175, none at 5.10.180 or 7.3.10).
 
 Not settled: the width of a raw place-relative table (s390x 7.3.10 with the base `0x100000` reads as 4-byte pointers, `hypotheses: 2`, wrong for a 64-bit kernel; without a base it reads 8). No config of the Alpine ppc64le kernels selects `CONFIG_MODULE_REL_CRCS`, so the powerpc place-relative CRC form (and User-Mode Linux's) has no real kernel; the s390x 5.10.180 kernel is the one place-relative CRC kernel. `Arch` has no PowerPC or s390 variant (`machine-0x0015` for ppc64le), and the s390 boot image is `unknown`.
+
+## Load address and entry in the command-line tool
+
+Read for `cli.boot`, from the pinned copy of the kernel documentation at tag **v6.12** (commit
+`adc218676eef25575469234709c2d87185ca223a`) unless said otherwise.
+
+- **x86** (`Documentation/arch/x86/boot.rst`): `code32_start` is the address to jump to in protected mode and defaults to
+  the load address; the load address is 0x100000 when the protocol is 2.00 or later and `LOADED_HIGH` is set, else
+  0x10000; `XLF_KERNEL_64` says there is a 64-bit entry at 0x200 from the start of the loaded 64-bit kernel.
+- **arm64** (`Documentation/arch/arm64/booting.rst`): the image is placed `text_offset` bytes from a 2 MB aligned base and
+  called there (entry offset 0); `text_offset` is 0x80000 when `image_size` is 0.
+- **RISC-V** (`Documentation/arch/riscv/boot-image-header.rst`): `text_offset` is the image load offset. No entry rule is
+  stated there, so none is reported.
+- **32-bit ARM** (`Documentation/arch/arm/booting.rst`): the loader jumps to the first instruction of the image (entry
+  offset 0). The word at 0x28 is the "absolute load/run zImage address" (`head.S`, above). A 0 there is reported as no
+  address: the Debian armhf zImage above stores 0, which is how a position-independent build links (an inference; the
+  linker script's `TEXT_START` was not re-read).
+- **LoongArch** (`Documentation/arch/loongarch/booting.rst`): `kernel_entry` and `load_offset` ("from start of RAM").
+- **PE, UKI, zboot** (`D:\reference\msdocs`, `pe-format.json`, "Optional Header Standard Fields"):
+  `AddressOfEntryPoint` is relative to the image base and is zero when there is no entry point.
+- **ELF** (`D:\reference\elf`, `gabi`, `4.eheader`): `e_entry` holds zero when the file has no entry point.
+- **uImage and FIT**: `ih_load`, `ih_ep` and the `load` and `entry` properties as stored (sources above). What U-Boot
+  does with them for `kernel_noload` was not read.

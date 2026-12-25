@@ -1,5 +1,6 @@
 //! A small JSON writer for [`vmlinuxkit::Report`]; no dependency.
 
+use crate::boot::Boot;
 use crate::extra::{Extra, hex, known_name, salt_shown};
 use crate::text::is_bidi_control;
 use std::fmt::Write;
@@ -137,6 +138,21 @@ fn x86_extra(o: &mut String, x: &X86Setup<'_>, extra: &Extra<'_>) {
     }
     if let Some(e) = extra.kernel_info_issue {
         o.push_str(",\"kernel_info_issue\":");
+        string(o, &e.to_string());
+    }
+}
+
+fn boot_block(o: &mut String, b: &Boot) {
+    let _ = write!(
+        o,
+        ",\"boot\":{{\"load_address\":{},\"load_offset\":{},\"entry\":{},\"entry_offset\":{}}}",
+        opt_hex(b.load_address),
+        opt_hex(b.load_offset),
+        opt_hex(b.entry),
+        opt_hex(b.entry_offset)
+    );
+    if let Some(e) = b.issue {
+        o.push_str(",\"boot_issue\":");
         string(o, &e.to_string());
     }
 }
@@ -506,6 +522,7 @@ pub fn render_full(file: &str, r: &Report<'_>, data: &[u8]) -> String {
         }
         None => o.push_str(",\"payload\":null"),
     }
+    boot_block(&mut o, &extra.boot);
     optional(&mut o, r, data, &extra);
     match r.issue {
         Some(e) => {
@@ -527,7 +544,7 @@ mod tests {
         let r = vmlinuxkit::identify(b"x");
         assert_eq!(
             render("a\"b\\c", &r),
-            r#"{"file":"a\"b\\c","kind":"unknown","arch":null,"bits":null,"endian":null,"x86":null,"arm64":null,"elf":null,"efi_stub":null,"payload":null,"issue":null}"#
+            r#"{"file":"a\"b\\c","kind":"unknown","arch":null,"bits":null,"endian":null,"x86":null,"arm64":null,"elf":null,"efi_stub":null,"payload":null,"boot":{"load_address":null,"load_offset":null,"entry":null,"entry_offset":null},"issue":null}"#
         );
     }
 

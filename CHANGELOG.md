@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+Added:
+
+- The command-line tool reports where each image is loaded and entered: a `boot` object in JSON (`load_address`,
+  `load_offset`, `entry`, `entry_offset`, `null` when neither the image nor a documented rule gives one) and the same
+  lines in `--text`. The arm64 `load offset` and ELF `entry point` lines of `--text` are now part of that block, and an
+  ELF file with a zero `e_entry` no longer prints one.
+
 Fixed:
 
 - `--recover` on a raw 32-bit image that stores absolute kallsyms addresses (a 32-bit ARM `arch/arm/boot/Image`) searched the
