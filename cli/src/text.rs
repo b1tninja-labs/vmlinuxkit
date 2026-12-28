@@ -4,10 +4,13 @@ use crate::extra::{Extra, hex, salt_shown};
 use std::fmt::Write;
 use vmlinuxkit::{Arch, ArmEra, Endian, Kind, KnownNote, PayloadFormat, Preempt, Report};
 
-/// A bidirectional embedding, override or isolate character (U+202A to U+202E, U+2066 to U+2069). These are not
-/// control characters to [`char::is_control`], but they reorder the text around them.
+/// A bidirectional mark, embedding, override or isolate character (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to
+/// U+2069). These are not control characters to [`char::is_control`], but they reorder the text around them.
 pub fn is_bidi_control(c: char) -> bool {
-    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    matches!(
+        c,
+        '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 /// `s` with every control character written as `\x1b` or `\u{9b}`, and every bidirectional control as `\u{202e}`,
@@ -377,7 +380,11 @@ mod tests {
 
     #[test]
     fn bidirectional_controls_are_escaped() {
-        for c in ('\u{202a}'..='\u{202e}').chain('\u{2066}'..='\u{2069}') {
+        for c in ['\u{61c}', '\u{200e}', '\u{200f}']
+            .into_iter()
+            .chain('\u{202a}'..='\u{202e}')
+            .chain('\u{2066}'..='\u{2069}')
+        {
             let want = format!("a\\u{{{:x}}}b", u32::from(c));
             assert_eq!(escape(&format!("a{c}b")), want);
         }

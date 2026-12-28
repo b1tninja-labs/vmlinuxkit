@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The command-line tool now also escapes the direction marks U+061C, U+200E and U+200F from image and file strings.
+
 Added:
 
 - `PeImage::image_base` and `PeImage::relocs_stripped`. The command-line tool gives a PE, UKI or zboot image a load
