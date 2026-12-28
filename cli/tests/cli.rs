@@ -958,11 +958,34 @@ fn cli_recovery_real_raw() {
         })
         .filter(|k| !matches!(k, b'u' | b'n' | b'A' | b'a'))
         .count();
-    let o = run(&["--text", "--recover", &image]);
+    // Older kernels leave the labels of the kallsyms tables themselves out of kallsyms; `System.map` has them.
+    let labels = map
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(2))
+        .filter(|n| {
+            [
+                "offsets",
+                "relative_base",
+                "num_syms",
+                "names",
+                "markers",
+                "token_table",
+                "token_index",
+            ]
+            .iter()
+            .any(|t| n.strip_prefix("kallsyms_") == Some(t))
+        })
+        .count();
+    let o = run(&["--text", "--recover", "--symbols", &image]);
     let out = String::from_utf8(o.stdout).unwrap();
+    let symbols = if out.contains(" kallsyms_num_syms\n") {
+        symbols
+    } else {
+        symbols - labels
+    };
     assert!(
         out.contains(&format!("kallsyms (heuristic): {symbols} symbols")),
-        "{out}"
+        "expected {symbols} symbols"
     );
     assert!(
         out.contains(&format!("ksymtab (heuristic): {exports} exports")),
