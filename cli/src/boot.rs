@@ -63,7 +63,14 @@ impl Boot {
                     b.entry_offset = Some(0);
                 }
             }
-            Kind::RiscvImage => b.load_offset = r.riscv.map(|h| h.text_offset),
+            Kind::RiscvImage => {
+                if let Some(h) = &r.riscv {
+                    b.load_offset = Some(h.text_offset);
+                    // U-Boot's `booti` enters at the first byte of the image it accepts: one with `magic2` and a
+                    // non-zero `image_size`.
+                    b.entry_offset = (h.has_magic2 && h.image_size != 0).then_some(0);
+                }
+            }
             Kind::ArmZImage => {
                 if let Some(h) = &r.arm_zimage {
                     // A position-independent zImage stores 0: it names no address.
@@ -89,6 +96,15 @@ impl Boot {
                     b.entry = Some(h.kernel_entry);
                 } else {
                     b.entry_offset = pe.map(|p| u64::from(p.entry_rva)).filter(|&v| v != 0);
+                    // `ImageBase` is only a preference unless the image cannot be relocated.
+                    b.load_address = pe
+                        .filter(|p| p.relocs_stripped())
+                        .and_then(PeImage::image_base)
+                        .filter(|&v| v != 0);
+                    b.entry = b
+                        .load_address
+                        .zip(b.entry_offset)
+                        .and_then(|(base, rva)| base.checked_add(rva));
                 }
             }
             _ => {}

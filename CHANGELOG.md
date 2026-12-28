@@ -4,6 +4,9 @@
 
 Added:
 
+- `PeImage::image_base` and `PeImage::relocs_stripped`. The command-line tool gives a PE, UKI or zboot image a load
+  address and entry point from `ImageBase` only when its relocations are stripped, and a RISC-V `Image` that U-Boot's
+  `booti` accepts an entry offset of 0.
 - `ArmZImage::extension_table` reads the table of a 32-bit ARM `zImage` (v4.15 on): where the decompressed size is
   (`ArmKernelSize::inflated_size`), the `.bss` size and, from v5.10, `TEXT_OFFSET` and `MALLOC_SIZE`.
 - `UImageHeader::multi` lists the parts of a multi-file uImage (`UImageMulti`, `UImagePart`).
