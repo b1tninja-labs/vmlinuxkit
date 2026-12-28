@@ -179,6 +179,7 @@ fn more(o: &mut String, r: &Report<'_>, data: &[u8], extra: &Extra<'_>) {
             if u.data_crc_valid(data) { "ok" } else { "bad" },
         );
     }
+    crate::containers::text(o, extra, data);
     if let Some(v) = &extra.vmlinux {
         if let Some(b) = v.link_base() {
             let _ = writeln!(

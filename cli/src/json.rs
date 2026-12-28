@@ -289,10 +289,11 @@ pub fn banner_block(o: &mut String, b: &vmlinuxkit::Banner<'_>) {
         b.is_complete()
     );
     bytes(o, b.timestamp);
-    o.push('}');
+    // What the search checked before it took the string for a banner (`find_banners`).
+    o.push_str(",\"evidence\":{\"checks\":[\"linux-version-prefix\",\"printable-line\",\"dotted-release\",\"documented-shape\"]}}");
 }
 
-/// The blocks that appear only when the image has them: riscv, `arm_zimage`, zboot, fdt, uimage, vmlinux and banner.
+/// The blocks that appear only when the image has them: riscv, `arm_zimage`, zboot, fdt, uimage, fit, uki, vmlinux and banner.
 fn optional(o: &mut String, r: &Report<'_>, data: &[u8], extra: &Extra<'_>) {
     if let Some(h) = &r.riscv {
         let _ = write!(
@@ -380,6 +381,7 @@ fn optional(o: &mut String, r: &Report<'_>, data: &[u8], extra: &Extra<'_>) {
             u.data_crc_valid(data)
         );
     }
+    crate::containers::json(o, extra, data);
     if let Some(v) = &extra.vmlinux {
         vmlinux_block(o, v);
     }
@@ -395,7 +397,7 @@ pub fn render(file: &str, r: &Report<'_>) -> String {
 }
 
 /// Renders one report as a single-line JSON object. Absent facts are `null`, except the blocks added after the
-/// first slice (`riscv`, `arm_zimage`, `zboot`, `fdt`, `uimage`, `vmlinux`, `banner`) and the `..._issue` keys,
+/// first slice (`riscv`, `arm_zimage`, `zboot`, `fdt`, `uimage`, `fit`, `uki`, `vmlinux`, `banner`) and the `..._issue` keys,
 /// which appear only when the image has them.
 #[allow(clippy::too_many_lines)] // one flat field-by-field writer reads better than nine helpers
 pub fn render_full(file: &str, r: &Report<'_>, data: &[u8]) -> String {

@@ -3,6 +3,7 @@
 
 mod args;
 mod boot;
+mod containers;
 mod extra;
 mod json;
 mod recover;

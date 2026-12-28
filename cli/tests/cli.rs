@@ -10,6 +10,8 @@ mod kallsyms;
 #[path = "../../tests/common/ksymtab.rs"]
 #[allow(clippy::too_many_lines)]
 mod ksymtab;
+#[path = "../../tests/common/uki.rs"]
+mod uki;
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -707,6 +709,9 @@ fn cli_recovery_report() {
         format!("\"ikconfig\":{{\"found\":true,\"method\":\"heuristic\",\"offset\":{start},\"length\":20,\"text_size\":7"),
         "\"version_agreement\":{\"banner_uts\":\"agree\"}".to_string(),
         "\"banner\":{\"method\":\"heuristic\"".to_string(),
+        "\"evidence\":{\"checks\":[\"linux-version-prefix\",\"printable-line\",\"dotted-release\",\"documented-shape\"]}".to_string(),
+        "\"checks\":[\"six-nul-padded-fields\",\"sysname-linux\",\"domainname-none\"]".to_string(),
+        "\"checks\":[\"ikcfg-start\",\"gzip-header\",\"ikcfg-end\"]".to_string(),
     ] {
         assert!(out.contains(&want), "missing {want} in {out}");
     }
@@ -718,6 +723,8 @@ fn cli_recovery_report() {
         "uts (heuristic): Linux 6.1.0-t #5 SMP PREEMPT Mon Jan  1 00:00:00 UTC 2024 aarch64 (2 copies)",
         &format!("ikconfig (heuristic): gzip at {start:#x}, 20 bytes, 7 inflated"),
         "version agreement: banner_uts agree",
+        "    checks: six-nul-padded-fields, sysname-linux, domainname-none\n",
+        "    checks: ikcfg-start, gzip-header, ikcfg-end\n",
         "kallsyms: not found (searched)",
     ] {
         assert!(out.contains(want), "missing {want} in {out}");
@@ -1028,7 +1035,7 @@ fn cli_vmlinux_json() {
         r#"{"name":"GNU","type":3,"known":"gnu-build-id","desc_len":4,"desc":"abababab","build_id":"abababab"}"#,
         r#"{"name":"Linux","type":256,"known":"linux-build-salt","desc_len":6,"desc":"73616c747900","salt":"salty"}"#,
         r#""banner":{"method":"heuristic","offset":"#,
-        r#""release":"6.1.0-t","user":"b","host":"h","compiler":"gcc 12","linker":"ld 2.40","build_number":5,"smp":true,"preempt":"dynamic","complete":true,"timestamp":"Mon Jan  1 00:00:00 UTC 2024"}"#,
+        r#""release":"6.1.0-t","user":"b","host":"h","compiler":"gcc 12","linker":"ld 2.40","build_number":5,"smp":true,"preempt":"dynamic","complete":true,"timestamp":"Mon Jan  1 00:00:00 UTC 2024","evidence":{"checks":["linux-version-prefix","printable-line","dotted-release","documented-shape"]}}"#,
         r#""issue":null}"#,
     ] {
         assert!(out.contains(want), "missing {want} in {out}");
@@ -1296,4 +1303,241 @@ fn cli_non_unicode_file_name() {
         String::from_utf8_lossy(&o.stderr)
     );
     assert!(String::from_utf8(o.stdout).unwrap().contains("arm64-image"));
+}
+
+/// A FIT with one image per placement of its bytes, and `extra` images after them; the two external payloads
+/// follow the tree. Returns the file and where `INLINE!`, `STORED!!` and `PLACED` landed in it.
+fn fit_listing(extra: Vec<dtb::Item>) -> (Vec<u8>, [usize; 3]) {
+    use dtb::{node, prop, pstr, pu32};
+    let tree = |position: u32, extra: Vec<dtb::Item>| {
+        let mut images = vec![
+            node(
+                "kernel-1",
+                vec![
+                    pstr("type", "kernel"),
+                    pstr("os", "linux"),
+                    pstr("arch", "arm64"),
+                    pstr("compression", "gzip"),
+                    pu32("load", 0x8008_0000),
+                    pu32("entry", 0x8008_0040),
+                    prop("data", b"INLINE!"),
+                ],
+            ),
+            node(
+                "ramdisk-1",
+                vec![
+                    pstr("type", "ramdisk"),
+                    pu32("data-offset", 0),
+                    pu32("data-size", 8),
+                ],
+            ),
+            node(
+                "fdt-1",
+                vec![pu32("data-position", position), pu32("data-size", 6)],
+            ),
+            node("none-1", vec![]),
+            node(
+                "far-1",
+                vec![pu32("data-position", 0xffff_0000), pu32("data-size", 4)],
+            ),
+            node("bad-1", vec![prop("type", b"x")]),
+        ];
+        images.extend(extra);
+        node(
+            "",
+            vec![
+                node("images", images),
+                node("configurations", vec![pstr("default", "conf-1")]),
+            ],
+        )
+    };
+    let n = extra.len();
+    let copy = |v: &[dtb::Item]| -> Vec<dtb::Item> { v.iter().map(clone_item).collect() };
+    let bare = dtb::build(&tree(0, copy(&extra)), &dtb::Opts::default()).len();
+    let store_at = bare.next_multiple_of(4);
+    let mut store = vec![0u8; store_at - bare];
+    store.extend_from_slice(b"STORED!!PLACED");
+    let opts = dtb::Opts {
+        store,
+        ..dtb::Opts::default()
+    };
+    let position = u32::try_from(store_at + 8).unwrap();
+    let file = dtb::build(&tree(position, extra), &opts);
+    assert!(n == 0 || file.len() > bare);
+    let at = |s: &[u8]| file.windows(s.len()).position(|w| w == s).unwrap();
+    let offsets = [at(b"INLINE!"), at(b"STORED!!"), at(b"PLACED")];
+    (file, offsets)
+}
+
+fn clone_item(i: &dtb::Item) -> dtb::Item {
+    match i {
+        dtb::Item::Prop(n, v) => dtb::Item::Prop(n.clone(), v.clone()),
+        dtb::Item::Node(n, c) => dtb::Item::Node(n.clone(), c.iter().map(clone_item).collect()),
+    }
+}
+
+fn outputs(name: &str, image: &[u8]) -> (String, String) {
+    let f = scratch(name, image);
+    let json = String::from_utf8(run(&[f.to_str().unwrap()]).stdout).unwrap();
+    let text = String::from_utf8(run(&["--text", f.to_str().unwrap()]).stdout).unwrap();
+    (json, text)
+}
+
+#[test]
+fn cli_fit_listing() {
+    let (file, [inline, stored, placed]) = fit_listing(Vec::new());
+    let (json, text) = outputs("list.itb", &file);
+    for want in [
+        "\"fit\":{\"default\":\"conf-1\",\"images\":[".to_string(),
+        format!(
+            "{{\"name\":\"kernel-1\",\"type\":\"kernel\",\"os\":\"linux\",\"arch\":\"arm64\",\"compression\":\"gzip\",\"load\":\"0x80080000\",\"entry\":\"0x80080040\",\"placement\":\"data\",\"offset\":{inline},\"size\":7}}"
+        ),
+        format!(
+            "{{\"name\":\"ramdisk-1\",\"type\":\"ramdisk\",\"os\":null,\"arch\":null,\"compression\":null,\"load\":null,\"entry\":null,\"placement\":\"data-offset\",\"offset\":{stored},\"size\":8}}"
+        ),
+        format!("\"placement\":\"data-position\",\"offset\":{placed},\"size\":6}}"),
+        "\"placement\":\"none\",\"offset\":null,\"size\":null,\"data_issue\":\"".to_string(),
+        "\"name\":\"far-1\"".to_string(),
+        "\"placement\":\"data-position\",\"offset\":null,\"size\":null,\"data_issue\":\""
+            .to_string(),
+        "},{\"issue\":\"".to_string(),
+        "\"images_truncated\":false}".to_string(),
+    ] {
+        assert!(json.contains(&want), "missing {want} in {json}");
+    }
+    for want in [
+        "  FIT default configuration: conf-1\n".to_string(),
+        format!(
+            "  FIT image kernel-1: kernel linux arm64 gzip, load 0x80080000, entry 0x80080040, 7 bytes at {inline:#x} (data)\n"
+        ),
+        format!("  FIT image ramdisk-1: ramdisk, 8 bytes at {stored:#x} (data-offset)\n"),
+        format!("  FIT image fdt-1:, 6 bytes at {placed:#x} (data-position)\n"),
+        "  FIT image none-1:, data (none): ".to_string(),
+        "  warning: FIT image: ".to_string(),
+    ] {
+        assert!(text.contains(&want), "missing {want} in {text}");
+    }
+    assert!(!text.contains("only the first"), "{text}");
+
+    // A `default` that is not a string is said.
+    let (json, text) = outputs("list-bad.itb", &fit(b"x"));
+    assert!(
+        json.contains("\"fit\":{\"default\":null,\"default_issue\":\""),
+        "{json}"
+    );
+    assert!(
+        text.contains("warning: FIT default configuration: "),
+        "{text}"
+    );
+
+    // Other images have neither member.
+    let (json, text) = outputs("list-arm64", &arm64());
+    assert!(
+        !json.contains("\"fit\"") && !json.contains("\"uki\""),
+        "{json}"
+    );
+    assert!(!text.contains("FIT ") && !text.contains("UKI "), "{text}");
+}
+
+#[test]
+fn cli_fit_listing_hostile() {
+    use dtb::{node, pstr};
+    let numbered =
+        |n: usize| -> Vec<dtb::Item> { (0..n).map(|i| node(&format!("x-{i}"), vec![])).collect() };
+    // Six images are there already: 128 in all is listed whole, one more is not.
+    let (json, text) = outputs("cap-ok.itb", &fit_listing(numbered(122)).0);
+    assert!(json.contains("\"name\":\"x-121\""), "{json}");
+    assert!(json.contains("\"images_truncated\":false"), "{json}");
+    assert!(!text.contains("only the first"), "{text}");
+    let (json, text) = outputs("cap-over.itb", &fit_listing(numbered(2000)).0);
+    assert!(json.contains("\"name\":\"x-121\""), "{json}");
+    assert!(!json.contains("\"name\":\"x-122\""), "{json}");
+    assert!(json.contains("\"images_truncated\":true"), "{json}");
+    assert!(text.contains("only the first 128 images"), "{text}");
+    assert!(!text.contains("x-122:"), "{text}");
+
+    // Long and control-character strings are cut and escaped. The cut does not split a character.
+    let long = format!("a{}", "\u{e9}".repeat(4000));
+    let (json, text) = outputs(
+        "cap-str.itb",
+        &fit_listing(vec![node(
+            "s-1",
+            vec![pstr("os", &long), pstr("arch", "a\u{1b}[2Jb")],
+        )])
+        .0,
+    );
+    let kept = format!("a{}", "\u{e9}".repeat(63));
+    assert!(json.contains(&format!("\"os\":\"{kept}\"")), "{json}");
+    assert!(json.contains("\"strings_truncated\":true"), "{json}");
+    assert!(
+        text.contains(&format!(" {kept} (truncated) a\\x1b[2Jb")),
+        "{text}"
+    );
+    assert!(!json.contains('\u{1b}') && !text.contains('\u{1b}'));
+    assert!(json.len() < 40_000, "{}", json.len());
+}
+
+#[test]
+fn cli_uki_listing() {
+    let profile = uki::sec(".profile", b"ID=one\n");
+    let secs = [
+        uki::sec(".linux", &arm64()),
+        uki::sec(".osrel", b"ID=t\n"),
+        uki::sec("a\x1bb", b"abc"),
+        profile,
+        uki::sec(".profile", b"ID=two\n"),
+    ];
+    let built = uki::build(0xaa64, &secs);
+    let (json, text) = outputs("list.efi", &built.bytes);
+    assert!(json.contains("\"kind\":\"uki\""), "{json}");
+    let o = &built.offsets;
+    let want = format!(
+        "\"uki\":{{\"profiles\":2,\"sections\":[{{\"name\":\".linux\",\"offset\":{},\"size\":64,\"virtual_size\":64}},{{\"name\":\".osrel\",\"offset\":{},\"size\":5,\"virtual_size\":5}},{{\"name\":\"a\\u001bb\",\"offset\":{},\"size\":3,\"virtual_size\":3}},",
+        o[0], o[1], o[2]
+    );
+    assert!(json.contains(&want), "missing {want} in {json}");
+    for want in [
+        "  UKI profiles: 2\n".to_string(),
+        format!(
+            "  UKI section .linux: 64 bytes at {:#x}, virtual size 64\n",
+            o[0]
+        ),
+        format!(
+            "  UKI section a\\x1bb: 3 bytes at {:#x}, virtual size 3\n",
+            o[2]
+        ),
+    ] {
+        assert!(text.contains(&want), "missing {want} in {text}");
+    }
+    assert!(!text.contains('\u{1b}'));
+}
+
+/// A real UKI: every section `objdump -h` lists is listed here at the same file offset.
+/// `VMLINUXKIT_REAL_UKI_OBJDUMP` is the saved output of `objdump -h` on the same file.
+#[test]
+#[ignore = "needs a real UKI: set VMLINUXKIT_REAL_UKI and VMLINUXKIT_REAL_UKI_OBJDUMP"]
+fn cli_uki_listing_real() {
+    let image = std::env::var("VMLINUXKIT_REAL_UKI").expect("VMLINUXKIT_REAL_UKI");
+    let dump = std::env::var("VMLINUXKIT_REAL_UKI_OBJDUMP").expect("VMLINUXKIT_REAL_UKI_OBJDUMP");
+    let dump = std::fs::read_to_string(dump).unwrap();
+    let out = String::from_utf8(run(&[&image]).stdout).unwrap();
+    let mut seen = 0;
+    for line in dump.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() != 7 || !f[1].starts_with('.') {
+            continue;
+        }
+        let size = u64::from_str_radix(f[2], 16).unwrap();
+        let offset = u64::from_str_radix(f[5], 16).unwrap();
+        // `objdump` gives the virtual size; the bytes read are no more than the raw size, which is not smaller
+        // here.
+        let want = format!(
+            "{{\"name\":\"{}\",\"offset\":{offset},\"size\":{size},\"virtual_size\":{size}}}",
+            f[1]
+        );
+        assert!(out.contains(&want), "missing {want} in {out}");
+        seen += 1;
+    }
+    assert_eq!(seen, out.matches("\"virtual_size\":").count());
+    assert!(seen > 3, "{seen}");
 }

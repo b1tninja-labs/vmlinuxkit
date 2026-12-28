@@ -4,6 +4,11 @@
 
 Added:
 
+- The command-line tool lists a FIT's images (`fit`: default configuration, name, type, os, arch, compression, load,
+  entry, placement, offset and size; at most 128) and a unified kernel image's sections (`uki`: profile count, name,
+  offset, size, virtual size), in JSON and `--text`.
+- Every recovered item says what was checked: the `banner` object has `evidence.checks`, and `--recover --text`
+  prints the checks of the `uts` and `ikconfig` lines.
 - The command-line tool reports where each image is loaded and entered: a `boot` object in JSON (`load_address`,
   `load_offset`, `entry`, `entry_offset`, `null` when neither the image nor a documented rule gives one) and the same
   lines in `--text`. The arm64 `load offset` and ELF `entry point` lines of `--text` are now part of that block, and an
