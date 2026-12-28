@@ -14,6 +14,10 @@ use crate::payload::Compression;
 pub const UIMAGE_MAGIC: u32 = 0x2705_1956;
 /// Size of the header in bytes.
 pub const UIMAGE_HEADER_LEN: usize = 64;
+/// The most parts [`UImageHeader::multi`] accepts in a multi-file image. U-Boot states no limit.
+pub const UIMAGE_MAX_PARTS: usize = 1024;
+/// `IH_TYPE_MULTI`.
+const TYPE_MULTI: u8 = 4;
 /// `IH_NMLEN`: the size of the name field.
 pub const UIMAGE_NAME_LEN: usize = 32;
 
@@ -301,6 +305,24 @@ impl UImageHeader {
         slice(d, UIMAGE_HEADER_LEN, len).map_err(|_| Error::OutOfRange)
     }
 
+    /// The parts of a multi-file image (`ih_type` 4), from the same slice that was parsed. `Ok(None)` for any
+    /// other type.
+    ///
+    /// The data starts with one big-endian `u32` size per part and a zero; the parts follow, each but the last
+    /// padded to a multiple of 4 bytes (`include/image.h`, `mkimage`). `ih_comp` and the CRCs are about the
+    /// whole image; nothing is decompressed or checked here.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutOfRange`] when `ih_size` runs past the end of `d`, the size list has no zero inside the
+    /// data or names more than [`UIMAGE_MAX_PARTS`] parts, or a part runs past the data.
+    pub fn multi<'a>(&self, d: &'a [u8]) -> Result<Option<UImageMulti<'a>>, Error> {
+        if self.image_type != TYPE_MULTI {
+            return Ok(None);
+        }
+        UImageMulti::parse(self.data(d)?).map(Some)
+    }
+
     /// Whether `ih_hcrc` equals the CRC-32 of the 64 header bytes with the `ih_hcrc` field zeroed.
     /// `false` when `d` holds fewer than 64 bytes.
     #[must_use]
@@ -319,5 +341,78 @@ impl UImageHeader {
     #[must_use]
     pub fn data_crc_valid(&self, d: &[u8]) -> bool {
         self.data(d).is_ok_and(|x| crc32(x) == self.data_crc)
+    }
+}
+
+/// One part of a multi-file image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UImagePart<'a> {
+    /// Offset of the part from the start of the image, header included.
+    pub offset: usize,
+    /// The part's bytes, without padding.
+    pub data: &'a [u8],
+}
+
+/// The checked size list of a multi-file image; see [`UImageHeader::multi`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UImageMulti<'a> {
+    data: &'a [u8],
+    count: usize,
+}
+
+impl<'a> UImageMulti<'a> {
+    fn parse(data: &'a [u8]) -> Result<Self, Error> {
+        let size_at = |i: usize| u32_e(data, i * 4, Endian::Big).map_err(|_| Error::OutOfRange);
+        let mut count = 0;
+        while size_at(count)? != 0 {
+            if count == UIMAGE_MAX_PARTS {
+                return Err(Error::OutOfRange);
+            }
+            count += 1;
+        }
+        let multi = Self { data, count };
+        // Every part has to lie inside the data.
+        let mut at = (count + 1) * 4;
+        for i in 0..count {
+            let size = usize::try_from(size_at(i)?).map_err(|_| Error::OutOfRange)?;
+            let end = at.checked_add(size).ok_or(Error::OutOfRange)?;
+            if end > data.len() {
+                return Err(Error::OutOfRange);
+            }
+            at = end.checked_next_multiple_of(4).ok_or(Error::OutOfRange)?;
+        }
+        Ok(multi)
+    }
+
+    /// The number of parts.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.count
+    }
+
+    /// True when the size list starts with its terminating zero.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// The parts in order. In a kernel image the first is the kernel and the second the ramdisk
+    /// (`doc/usage/cmd/bootm.rst`).
+    pub fn parts(&self) -> impl Iterator<Item = UImagePart<'a>> + use<'a> {
+        let data = self.data;
+        let mut at = (self.count + 1) * 4;
+        // `parse` checked every size and offset taken here.
+        data.chunks_exact(4)
+            .take(self.count)
+            .map_while(move |word| {
+                let size = usize::try_from(u32::from_be_bytes(word.try_into().ok()?)).ok()?;
+                let part = UImagePart {
+                    offset: UIMAGE_HEADER_LEN + at,
+                    data: data.get(at..at.checked_add(size)?)?,
+                };
+                at = (at + size).next_multiple_of(4);
+                Some(part)
+            })
     }
 }

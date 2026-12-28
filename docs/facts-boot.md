@@ -176,6 +176,10 @@ Read at file offset 0x200 + u16@0x20E, NUL-terminated (the string is the `uname 
 ## 3. 32-bit ARM zImage
 - Documentation/arch/arm/booting.rst: NO header description. Documents r0=0, r1=machine type (~0 for DT-only), r2=phys address of
   ATAGs or DTB (DTB magic 0xd00dfeed checked), zImage in first 128 MiB, DTB 8-byte aligned, MMU off, SVC/HYP mode.
+- Extension table at the offset in word 0x38 (vmlinux.lds.S, v4.15 on): entries (size in words, tag), ended by size 0,
+  words in the magic's byte order. Tag 0x5a534c4b: offset of the LE u32 inflated size, bss size, then from v5.10
+  TEXT_OFFSET and MALLOC_SIZE. Stated size 2 (v4.15 to v5.6, entry really 4 words), 4 (v5.7), 6 (v5.10). See
+  sources.md "ARM zImage extension table".
 - Source arch/arm/boot/compressed/head.S (layout as read; byte offsets derived by counting words; cross-checked by web search):
 
 | Off | Size | Word |
@@ -240,6 +244,9 @@ magic IH_MAGIC 0x27051956; IH_NMLEN 32; total header 64 bytes.
 | 30 | 1 | ih_type |
 | 31 | 1 | ih_comp |
 | 32 | 32 | ih_name |
+
+Multi-file data (ih_type 4): BE u32 sizes ended by 0, then the files, each but the last padded to 4 bytes (image.h,
+boot/image.c, mkimage.c; sources.md "uImage multi-file").
 
 Codes (the numbering must be append-only per the header):
 - OS: 0 invalid,1 openbsd,2 netbsd,3 freebsd,4 4_4bsd,5 linux,6 svr4,7 esix,8 solaris,9 irix,10 sco,11 dell,12 ncr,13 lynxos,

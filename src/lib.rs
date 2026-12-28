@@ -46,7 +46,7 @@ mod zboot;
 mod zstd;
 
 pub use agree::{Agreement, VersionAgreement, version_agreement};
-pub use arm::{AppendedDtb, ArmEra, ArmZImage, arm_inflated_size};
+pub use arm::{AppendedDtb, ArmEra, ArmKernelSize, ArmZImage, arm_inflated_size};
 pub use arm64::{Arm64Header, PageSize};
 pub use base::{
     ARM_PAGE_OFFSETS, ARM_TEXT_OFFSETS, BaseMethod, DEFAULT_BASES, DefaultBase, KernelBase,
@@ -99,8 +99,8 @@ pub use sections::{
     SHT_NULL, SHT_STRTAB, SHT_SYMTAB, SHT_SYMTAB_SHNDX, Section, Sections, SymbolTable,
 };
 pub use uimage::{
-    UIMAGE_HEADER_LEN, UIMAGE_MAGIC, UIMAGE_NAME_LEN, UImageHeader, uimage_arch_name,
-    uimage_comp_name, uimage_os_name, uimage_type_name,
+    UIMAGE_HEADER_LEN, UIMAGE_MAGIC, UIMAGE_MAX_PARTS, UIMAGE_NAME_LEN, UImageHeader, UImageMulti,
+    UImagePart, uimage_arch_name, uimage_comp_name, uimage_os_name, uimage_type_name,
 };
 pub use uki::{
     Addon, Bls, OsRelease, OsValue, Profile, ProfileMeta, Sbat, SectionKind, Text, Uki, UkiSection,

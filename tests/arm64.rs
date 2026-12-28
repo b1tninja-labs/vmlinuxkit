@@ -14,9 +14,9 @@ mod dtb;
 use common::{arm64, put};
 use dtb::{Item, Opts, build, node, prop, pstr, pstrs, pu32, pu64, set_word};
 use vmlinuxkit::{
-    Arm64Header, ArmEra, ArmZImage, Configuration, DigestAlgorithm, DigestProvider, Endian, Error,
-    Event, Fdt, FdtHeader, Fit, HashCheck, ImageData, MAX_PROPERTY_NAME, NoDigests, PageSize,
-    Reservation, RiscvHeader, identify,
+    Arm64Header, ArmEra, ArmKernelSize, ArmZImage, Configuration, DigestAlgorithm, DigestProvider,
+    Endian, Error, Event, Fdt, FdtHeader, Fit, HashCheck, ImageData, MAX_PROPERTY_NAME, NoDigests,
+    PageSize, Reservation, RiscvHeader, identify,
 };
 
 #[test]
@@ -1068,9 +1068,126 @@ fn arm_zimage_magic() {
     assert_eq!(ArmZImage::parse(&ok[..0x3c]).map(|h| h.table_offset), Ok(3));
 }
 
+/// A zImage with the extension table at 0x40, typed from `vmlinux.lds.S`: `entries` are the words of the table
+/// as written there, in the image's byte order (`big`), and the inflated size `0x0012_3456` sits little-endian at
+/// 0x80 whatever the order.
+fn table_zimage(big: bool, entries: &[u32]) -> Vec<u8> {
+    let mut b = zimage(big, 0x016f_2818, 0, 0x100, 0x40);
+    b.resize(0x100, 0);
+    for (i, v) in entries.iter().enumerate() {
+        let bytes = if big {
+            v.to_be_bytes()
+        } else {
+            v.to_le_bytes()
+        };
+        put(&mut b, 0x40 + 4 * i, &bytes);
+    }
+    put(&mut b, 0x80, &0x0012_3456u32.to_le_bytes());
+    b
+}
+
+fn kernel_size(b: &[u8]) -> Result<Option<ArmKernelSize>, Error> {
+    ArmZImage::parse(b).unwrap().extension_table(b)
+}
+
 #[test]
-#[ignore = "arm.zimage.table: not built (M7); the meaning of the extension table is not documented in anything read"]
-fn arm_zimage_table() {}
+fn arm_zimage_table() {
+    const T: u32 = 0x5a53_4c4b;
+    // The three generations of the entry: v4.15 (size 2), v5.7 (size 4) and v5.10 (size 6).
+    let new = [6, T, 0x80, 0x3_7000, 0x20_8000, 0x1_0000, 0];
+    for big in [false, true] {
+        let b = table_zimage(big, &new);
+        let k = kernel_size(&b).unwrap().unwrap();
+        assert_eq!(
+            (k.words, k.piggy_size_offset, k.bss_size),
+            (6, 0x80, 0x3_7000)
+        );
+        assert_eq!(
+            (k.text_offset, k.malloc_size),
+            (Some(0x20_8000), Some(0x1_0000))
+        );
+        assert_eq!(k.inflated_size(&b), Ok(0x0012_3456));
+    }
+    for words in [2, 4] {
+        let b = table_zimage(false, &[words, T, 0x80, 0x3_7000, 0]);
+        let k = kernel_size(&b).unwrap().unwrap();
+        assert_eq!(
+            (k.words, k.piggy_size_offset, k.bss_size),
+            (words, 0x80, 0x3_7000)
+        );
+        assert_eq!((k.text_offset, k.malloc_size), (None, None));
+    }
+    let five = table_zimage(false, &[5, T, 0x80, 1, 0x8000, 0]);
+    let k = kernel_size(&five).unwrap().unwrap();
+    assert_eq!((k.text_offset, k.malloc_size), (Some(0x8000), None));
+
+    // BE8: the header words and the table are stored little-endian, the two literals big-endian.
+    let mut be8 = table_zimage(false, &new);
+    put(&mut be8, 0x30, &0x0403_0201u32.to_be_bytes());
+    put(&mut be8, 0x34, &0x4545_4545u32.to_be_bytes());
+    let h = ArmZImage::parse(&be8).unwrap();
+    assert!(h.be8 && h.marker_ok);
+    assert_eq!(h.extension_table(&be8).unwrap().unwrap().bss_size, 0x3_7000);
+
+    // Another tag is stepped over by its size; a table without ours, or no marker, gives nothing.
+    let b = table_zimage(false, &[3, 0x1234, 9, 4, T, 0x80, 7, 0]);
+    assert_eq!(kernel_size(&b).unwrap().unwrap().bss_size, 7);
+    assert_eq!(
+        kernel_size(&table_zimage(false, &[3, 0x1234, 9, 0])),
+        Ok(None)
+    );
+    assert_eq!(kernel_size(&table_zimage(false, &[0])), Ok(None));
+    let mut old = table_zimage(false, &new);
+    old[0x34] = 0;
+    assert_eq!(kernel_size(&old), Ok(None));
+}
+
+#[test]
+fn arm_zimage_table_hostile() {
+    const T: u32 = 0x5a53_4c4b;
+    for words in [1, 3] {
+        let b = table_zimage(false, &[words, T, 0x80, 1, 0]);
+        assert_eq!(kernel_size(&b), Err(Error::OutOfRange));
+    }
+    // A size under the header would never advance; a huge one leaves the image.
+    let b = table_zimage(false, &[1, 0x1234, 0]);
+    assert_eq!(kernel_size(&b), Err(Error::OutOfRange));
+    let b = table_zimage(false, &[u32::MAX, 0x1234, 0]);
+    assert_eq!(kernel_size(&b), Err(Error::Truncated));
+    // 32 foreign entries are stepped over, 33 are refused.
+    let entries = |n: usize| {
+        let mut e: Vec<u32> = [2, 0x1234].repeat(n);
+        e.push(0);
+        let mut b = table_zimage(false, &[]);
+        b.resize(0x400, 0);
+        for (i, v) in e.iter().enumerate() {
+            put(&mut b, 0x40 + 4 * i, &v.to_le_bytes());
+        }
+        b
+    };
+    assert_eq!(
+        kernel_size(&entries(ArmZImage::MAX_TABLE_ENTRIES)),
+        Ok(None)
+    );
+    assert_eq!(
+        kernel_size(&entries(ArmZImage::MAX_TABLE_ENTRIES + 1)),
+        Err(Error::OutOfRange)
+    );
+    // Cut inside the table, and a table offset past the end.
+    let b = table_zimage(false, &[6, T, 0x80, 1, 2, 3, 0]);
+    let h = ArmZImage::parse(&b).unwrap();
+    for len in [0x40, 0x46, 0x50, 0x57] {
+        assert_eq!(
+            h.extension_table(&b[..len]),
+            Err(Error::Truncated),
+            "{len:#x}"
+        );
+    }
+    let k = h.extension_table(&b).unwrap().unwrap();
+    assert_eq!(k.inflated_size(&b[..0x83]), Err(Error::Truncated));
+    let far = zimage(false, 0x016f_2818, 0, 0x100, u32::MAX);
+    assert_eq!(kernel_size(&far), Err(Error::Truncated));
+}
 
 /// A zImage with the EFI stub: `MZ` as the first word of the image, the header words and a PE32 header at 0x40,
 /// typed from `efi-header.S` (v6.12).
@@ -1117,9 +1234,7 @@ fn pe32(machine: u16, entry: u32, sections: &[(&[u8], u32, u32)]) -> Vec<u8> {
 
 // `uimage.header` and `uimage.codes` are built: their tests moved to `tests/uimage.rs`.
 
-#[test]
-#[ignore = "uimage.multi: not built (M7); blocked on a source (docs/sources.md)"]
-fn uimage_multi() {}
+// `uimage.multi` is built: its test is in `tests/uimage.rs`.
 
 #[test]
 fn fit_hash() {

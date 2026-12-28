@@ -178,7 +178,7 @@ text, not from the summarised page (`facts-boot` §7 matched on every point belo
   (U-Boot's own `crc32` was not read; that it is the same CRC rests on the synthetic image of `tests/uimage.rs`, whose
   two CRCs were computed with Python's `zlib.crc32`, and on no real `mkimage` output yet: input R6 stays needed).
 - The multi-file layout (`IH_TYPE_MULTI`) is described in a comment of the same header (a list of big-endian `uint32` sizes
-  ended by 0, then the images aligned to 4 bytes); `uimage.multi` stays open, built from nothing yet.
+  ended by 0, then the images aligned to 4 bytes); `uimage.multi` is built from it ("uImage multi-file" below).
 - **RFC 1952 §2.1, §2.3, §2.3.1, §8** read through `rfc_read` (current, informational): all multi-byte numbers
   little-endian; the 10-byte fixed header, FLG bits 0 to 4 (FTEXT, FHCRC, FEXTRA, FNAME, FCOMMENT), bits 5 to 7 reserved and
   to be refused; the optional parts in the order extra (XLEN, 2 bytes), name, comment, CRC-16; CRC-16 is the low 16 bits of the
@@ -628,8 +628,7 @@ placed at `0xc0208000` and none at `0xc0300000`, `0xc0008000` or `0xc0108000`.
 
 ## Not read yet
 
-- Legacy uImage multi-file
-  layout (read later in U-Boot `image.h`, not built); FitSpec chapter 5; IKHEADERS detail; build-id note generation (`ld --build-id`); the Xen note types other than 18 and 19; the `Linux` note of type 0x101; 32-bit x86 relocations;
+- FitSpec chapter 5; IKHEADERS detail; build-id note generation (`ld --build-id`); the Xen note types other than 18 and 19; the `Linux` note of type 0x101; 32-bit x86 relocations;
   architectures other than x86, arm, arm64, RISC-V and LoongArch.
 - The `PE`/`COFF` text of `pe-format.json` for `.linux` and the other UKI sections (the stub's own `.setup`, `.compat`
   and `.sbat` are read, see above).
@@ -904,3 +903,42 @@ A place-relative `kallsyms_offsets` entry is 4 bytes whatever the pointer width,
 `parisc` is not mapped to a width (inferred: a 64-bit build from `ARCH=parisc` in an older tree would carry it). `arch/powerpc/Makefile` at v4.6 sets it from `$(OLDARCH)`; the values of that variable were not read. A machine that is not listed, or two structures that disagree, settle nothing. Old trees of the other architectures were not read; the name is used only when the tables tie.
 
 Observed (ELF class or `System.map` agreeing): s390x 7.3.10, 6.1.175, 5.10.180 and 5.4.143 `s390x`; Debian MIPS32 `mips`; Debian amd64 `x86_64`; ppc64le `ppc64le`; arm64 `aarch64`; RISC-V `riscv64`; LoongArch `loongarch64`; armv7 4.19, 5.4 and 7.3 `arm`. Every `init_uts_ns`-shaped structure in each of those images names the same machine.
+
+## ARM zImage extension table (2026-12-27)
+
+Read with `curl` to standard output from `raw.githubusercontent.com` and `git.kernel.org`; no file was kept and no code
+copied (the kernel and kexec-tools are GPL-2.0).
+
+- `arch/arm/boot/compressed/vmlinux.lds.S` at `v4.14`, `v4.15`, `v4.19`, `v5.0`, `v5.4`, `v5.6`, `v5.7`, `v5.8`, `v5.9`,
+  `v5.10`, `v6.1`, `v6.12` and `master`: the `.table` section and `_magic_table = ZIMAGE_MAGIC(_table_start - _start)`.
+  `v4.14` has no table. Every word goes through `ZIMAGE_MAGIC`, so a BE8 image stores them little-endian. The entry is a
+  size, the tag `0x5a534c4b`, `__piggy_size_addr - _start` (`__piggy_size_addr` is the end of `.piggydata` less 4),
+  `_kernel_bss_size` and, from `v5.10`, `TEXT_OFFSET` and `MALLOC_SIZE`; a 0 word ends the table. The size is 2 up to
+  `v5.6` (though the entry has 4 words), 4 from `v5.7` to `v5.9`, 6 from `v5.10`.
+- Commit messages (GitHub API): `9a30642f4c00` "ARM: add additional table to compressed kernel" (for boot loaders, and
+  kexec); "ARM: 8970/1: decompressor: increase tag size" (the size is meant to include the header); `83dfeedb6663` (adds
+  `TEXT_OFFSET` for kexec).
+- `arch/arm/boot/compressed/Makefile` (v6.12): `_kernel_bss_size` is `__bss_stop - __bss_start` of `vmlinux`;
+  `MALLOC_SIZE` is 65536. `arch/arm/Makefile` (v6.12): `TEXT_OFFSET` defaults to `0x00008000`, `0x00208000` among others.
+- kexec-tools `kexec/arch/arm/kexec-zImage-arm.c` (master), the reader the table was made for: entry sizes are in words;
+  the first value is the offset of a little-endian `u32` holding the decompressed size, the second the `.bss` size, the
+  third `TEXT_OFFSET` (size at least 5), the fourth the malloc size (at least 6).
+- **Real images** (inputs already on disk): Alpine 7.3.9 armv7 `vmlinuz-lts`: table at `0xe2f0`, words `6`, `0x5a534c4b`,
+  `0xa1e41c`, `0x37e24`, `0x8000`, `0x10000`, `0`; the `u32` at `0xa1e41c` is 28387872, the length of the `Image` inflated
+  from it, and `0x37e24` is `__bss_stop - __bss_start` of its `System.map`. Debian armhf netboot `vmlinuz`: table at
+  `0xda24`, values `0x5ca064`, `0x6a62c`, `0x208000`, `0x10000`; the `u32` there is 22780772, the length of the inflated
+  `Image`. No image of an earlier size form, BE8 or BE32 was read.
+
+## uImage multi-file (2026-12-27)
+
+U-Boot `v2025.10`, read with `curl` to standard output (GPL-2.0-or-later; nothing copied):
+
+- `include/image.h`, the comment on multi-file images: a list of `uint32` sizes in network byte order ended by 0, then the
+  images, each rounded up to a multiple of 4 bytes except the last.
+- `boot/image.c` (`image_multi_count`, `image_multi_getimg`): the first image starts after the list, `(count + 1) * 4`
+  bytes into the data.
+- `tools/mkimage.c` (the writer of the list and `copy_datafile`): the sizes are the file lengths without padding; every
+  file but the last is padded. `IH_TYPE_SCRIPT` gets the same list; `multi` reads type 4 only.
+- `boot/bootm.c`: the first part is the OS. `doc/usage/cmd/bootm.rst`: the first and second are taken as kernel and
+  ramdisk. `doc/mkimage.1`: `-d a:b:c`.
+- No page states a largest number of parts; the cap of 1024 is this crate's.
