@@ -49,6 +49,11 @@ pub struct X86Setup<'a> {
     pub protocol: u16,
     /// `setup_sects` exactly as stored (0 means 4).
     pub setup_sects_raw: u8,
+    /// `root_flags` (0x1F2, every protocol version): non-zero mounts the root read-only. Deprecated by boot.rst.
+    pub root_flags: u16,
+    /// `vid_mode` (0x1FA, every protocol version): the video mode. boot.rst names `0xFFFF` "normal", `0xFFFE` "ext"
+    /// and `0xFFFD` "ask" for the `vga=` option whose value goes here.
+    pub vid_mode: u16,
     /// `syssize`, the protected-mode size in 16-byte paragraphs (protocol 2.04 and later).
     pub syssize: Option<u32>,
     /// `type_of_loader` as stored.
@@ -122,6 +127,8 @@ impl<'a> X86Setup<'a> {
         let mut out = Self {
             protocol,
             setup_sects_raw,
+            root_flags: u16_le(d, 0x1f2)?,
+            vid_mode: u16_le(d, 0x1fa)?,
             syssize: if at_least(0x204) {
                 Some(u32_le(d, 0x1f4)?)
             } else {

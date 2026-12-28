@@ -276,6 +276,19 @@ pub fn render_full(file: &str, r: &Report<'_>, data: &[u8]) -> String {
             x.protocol & 0xff
         );
         let _ = writeln!(o, "  setup sectors: {}", x.setup_sects());
+        let root = if x.root_flags == 0 {
+            "read-write"
+        } else {
+            "read-only"
+        };
+        let _ = writeln!(o, "  root default: {root} (root_flags {:#x})", x.root_flags);
+        let name = match x.vid_mode {
+            0xffff => " (normal)",
+            0xfffe => " (ext)",
+            0xfffd => " (ask)",
+            _ => "",
+        };
+        let _ = writeln!(o, "  video mode: {:#06x}{name}", x.vid_mode);
         if let Some(v) = x.version_string {
             let _ = writeln!(o, "  version: {}", clean(v));
         }

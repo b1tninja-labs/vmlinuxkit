@@ -1097,6 +1097,8 @@ fn cli_x86_blocks() {
     b[0x202..0x206].copy_from_slice(b"HdrS");
     b[0x206..0x208].copy_from_slice(&0x020fu16.to_le_bytes());
     b[0x210] = 0x70;
+    b[0x1f2..0x1f4].copy_from_slice(&1u16.to_le_bytes()); // root_flags
+    b[0x1fa..0x1fc].copy_from_slice(&0xffffu16.to_le_bytes()); // vid_mode
     b[0x236..0x238].copy_from_slice(&0x0009u16.to_le_bytes()); // kernel_64 and efi_handover_64
     b[0x264..0x268].copy_from_slice(&0x1000u32.to_le_bytes());
     let f = scratch("x.img", &b);
@@ -1112,7 +1114,13 @@ fn cli_x86_blocks() {
         "{out}"
     );
     assert!(out.contains(r#""kernel_info":null"#), "{out}");
+    assert!(out.contains(r#""root_flags":1,"vid_mode":65535"#), "{out}");
     let out = String::from_utf8(run(&["--text", f.to_str().unwrap()]).stdout).unwrap();
+    assert!(
+        out.contains("root default: read-only (root_flags 0x1)"),
+        "{out}"
+    );
+    assert!(out.contains("video mode: 0xffff (normal)"), "{out}");
     assert!(
         out.contains("boot loader: GRUB (id 0x7, version 0x0)"),
         "{out}"
@@ -1121,6 +1129,8 @@ fn cli_x86_blocks() {
 
     // The same image at rest, as a build leaves it: no loader wrote the header, so none is named.
     b[0x210] = 0;
+    b[0x1f2] = 0;
+    b[0x1fa..0x1fc].copy_from_slice(&0x0317u16.to_le_bytes());
     let f = scratch("at-rest.img", &b);
     let out = String::from_utf8(run(&[f.to_str().unwrap()]).stdout).unwrap();
     assert!(
@@ -1131,6 +1141,11 @@ fn cli_x86_blocks() {
     );
     let out = String::from_utf8(run(&["--text", f.to_str().unwrap()]).stdout).unwrap();
     assert!(out.contains("boot loader: not set"), "{out}");
+    assert!(
+        out.contains("root default: read-write (root_flags 0x0)"),
+        "{out}"
+    );
+    assert!(out.contains("video mode: 0x0317\n"), "{out}");
     assert!(!out.contains("LILO"), "{out}");
 }
 
