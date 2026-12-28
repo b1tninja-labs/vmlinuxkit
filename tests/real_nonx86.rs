@@ -278,6 +278,21 @@ fn arm_zimage_real() {
         "end - start is the file size"
     );
     assert_eq!(h.appended_dtb(&z), Ok(None));
+
+    // The extension table against the build's own `Image` and `System.map`.
+    let table = h.extension_table(&z).expect("table").expect("kernel size");
+    assert_eq!(table.words, 6);
+    assert_eq!(
+        table.inflated_size(&z),
+        Ok(u32::try_from(image.len()).unwrap())
+    );
+    assert_eq!(
+        u64::from(table.bss_size),
+        sym(&map, "__bss_stop") - sym(&map, "__bss_start")
+    );
+    assert_eq!(table.text_offset, Some(0x8000));
+    assert_eq!(table.malloc_size, Some(0x1_0000));
+
     let pe = vmlinuxkit::ArmZImage::efi_image(&z)
         .expect("pe")
         .expect("an EFI stub");
@@ -679,4 +694,20 @@ fn vmlinux_base_cases_real() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// A second build (Debian's armhf installer kernel, whose `TEXT_OFFSET` is not the default one): the size the
+/// table points at is the length of the inflated `Image`.
+#[test]
+#[ignore = "arm.zimage.table: set VMLINUXKIT_REAL_ARMHF_ZIMAGE and _IMAGE"]
+fn arm_zimage_table_real() {
+    let z = read("VMLINUXKIT_REAL_ARMHF_ZIMAGE");
+    let image = read("VMLINUXKIT_REAL_ARMHF_IMAGE");
+    let h = identify(&z).arm_zimage.expect("zImage header");
+    let table = h.extension_table(&z).expect("table").expect("kernel size");
+    assert_eq!(
+        table.inflated_size(&z),
+        Ok(u32::try_from(image.len()).unwrap())
+    );
+    assert_eq!(table.text_offset, Some(0x20_8000));
 }

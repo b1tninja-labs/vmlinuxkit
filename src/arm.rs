@@ -18,7 +18,7 @@ pub enum ArmEra {
 }
 
 /// The words a 32-bit ARM `zImage` carries after its first branch (`arch/arm/boot/compressed/head.S`,
-/// with the values from `vmlinux.lds.S`, tag v6.12). The extension table's contents are not read.
+/// with the values from `vmlinux.lds.S`, tag v6.12). [`Self::extension_table`] reads the table it points at.
 ///
 /// Three layouts exist. A little-endian build stores every word little-endian. A BE32 build stores every word
 /// big-endian. A BE8 build has little-endian instructions and big-endian data: `vmlinux.lds.S` byte-swaps
@@ -49,6 +49,12 @@ pub struct ArmZImage {
 impl ArmZImage {
     /// The magic word at offset 0x24.
     pub const MAGIC: u32 = 0x016f_2818;
+
+    /// The tag of the kernel-size entry of the extension table.
+    pub const TAG_KERNEL_SIZE: u32 = 0x5a53_4c4b;
+
+    /// The most entries [`Self::extension_table`] steps over. The kernel writes one.
+    pub const MAX_TABLE_ENTRIES: usize = 32;
 
     /// The endianness flag at offset 0x30.
     const ENDIAN_FLAG: u32 = 0x0403_0201;
@@ -89,6 +95,51 @@ impl ArmZImage {
             marker_ok: u32_e(d, 0x34, endian)? == 0x4545_4545,
             table_offset: word(0x38)?,
         })
+    }
+
+    /// Reads the kernel-size entry of the extension table at [`Self::table_offset`], in `d`, the same bytes the
+    /// header was parsed from.
+    ///
+    /// The table (`vmlinux.lds.S`) is a list of entries, each a size in words (the two header words included)
+    /// and a tag, ended by a size of 0. The words are in the byte order of the magic, so a BE8 image stores
+    /// them little-endian. Entries with another tag are stepped over.
+    ///
+    /// Returns `Ok(None)` when the image has no marker (older than v4.15, so there is no table) or the table has
+    /// no kernel-size entry.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Truncated`] when the table runs past the end of `d`; [`Error::OutOfRange`] when an entry's size
+    /// is too small for what it must hold or there are more than [`Self::MAX_TABLE_ENTRIES`] entries.
+    pub fn extension_table(&self, d: &[u8]) -> Result<Option<ArmKernelSize>, Error> {
+        if !self.marker_ok {
+            return Ok(None);
+        }
+        let order = if self.be8 {
+            Endian::Little
+        } else {
+            self.endian
+        };
+        let mut at = usize::try_from(self.table_offset).map_err(|_| Error::Truncated)?;
+        for _ in 0..=Self::MAX_TABLE_ENTRIES {
+            let words = u32_e(d, at, order)?;
+            if words == 0 {
+                return Ok(None);
+            }
+            let tag = u32_e(d, at.checked_add(4).ok_or(Error::Truncated)?, order)?;
+            if tag == Self::TAG_KERNEL_SIZE {
+                return ArmKernelSize::parse(d, at, words, order).map(Some);
+            }
+            if words < 2 {
+                return Err(Error::OutOfRange);
+            }
+            at = usize::try_from(words)
+                .ok()
+                .and_then(|w| w.checked_mul(4))
+                .and_then(|bytes| at.checked_add(bytes))
+                .ok_or(Error::Truncated)?;
+        }
+        Err(Error::OutOfRange)
     }
 
     /// The releases whose header has the words this one has.
@@ -156,6 +207,65 @@ impl ArmZImage {
     }
 }
 
+/// The kernel-size entry of a zImage's extension table (tag [`ArmZImage::TAG_KERNEL_SIZE`]).
+///
+/// The entry has grown: v4.15 to v5.6 hold the first two values (and state a size of 2 words for an entry of
+/// 4, a mistake fixed in v5.7), v5.7 to v5.9 state 4, and v5.10 on states 6 and adds the last two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ArmKernelSize {
+    /// The size word as stored.
+    pub words: u32,
+    /// Offset from the start of the zImage of the four bytes that hold the decompressed size.
+    pub piggy_size_offset: u32,
+    /// The decompressed kernel's `.bss` size in bytes (`__bss_stop - __bss_start`).
+    pub bss_size: u32,
+    /// `TEXT_OFFSET`: the distance from the start of RAM to the kernel's text.
+    pub text_offset: Option<u32>,
+    /// `MALLOC_SIZE`: the heap the decompressor uses.
+    pub malloc_size: Option<u32>,
+}
+
+impl ArmKernelSize {
+    fn parse(d: &[u8], at: usize, words: u32, order: Endian) -> Result<Self, Error> {
+        // The size 2 of v4.15 to v5.6 counts the values only; the entry still holds both.
+        let values = match words {
+            2 => 2,
+            4.. => words - 2,
+            _ => return Err(Error::OutOfRange),
+        };
+        let value = |i: usize| {
+            let off = at.checked_add(8 + 4 * i).ok_or(Error::Truncated)?;
+            u32_e(d, off, order)
+        };
+        let optional = |i: usize| {
+            if values > u32::try_from(i).unwrap_or(u32::MAX) {
+                value(i).map(Some)
+            } else {
+                Ok(None)
+            }
+        };
+        Ok(Self {
+            words,
+            piggy_size_offset: value(0)?,
+            bss_size: value(1)?,
+            text_offset: optional(2)?,
+            malloc_size: optional(3)?,
+        })
+    }
+
+    /// The size of the decompressed kernel: the little-endian `u32` at [`Self::piggy_size_offset`] in `d`,
+    /// whatever the build's byte order (`head.S` reads it a byte at a time).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Truncated`] when those four bytes are not all in `d`.
+    pub fn inflated_size(&self, d: &[u8]) -> Result<u32, Error> {
+        let at = usize::try_from(self.piggy_size_offset).map_err(|_| Error::Truncated)?;
+        u32_le(d, at)
+    }
+}
+
 /// A devicetree appended to a zImage (`CONFIG_ARM_APPENDED_DTB`): where it starts and how long its
 /// header says it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,7 +282,8 @@ pub struct AppendedDtb {
 /// byte at a time (`get_unaligned_le32`, whatever the build's endianness), before it decides where to
 /// relocate. Pass the stream itself (`input_data` to `input_data_end`), not the whole zImage: the
 /// stream sits before the `.got` and `.data` that end the image, so its end is not the end of the file,
-/// and finding it without decoding is not possible.
+/// and finding it without decoding is not possible. An image of v4.15 or later says where the word is:
+/// [`ArmKernelSize::inflated_size`].
 ///
 /// # Errors
 ///

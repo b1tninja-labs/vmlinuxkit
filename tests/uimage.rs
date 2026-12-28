@@ -2,8 +2,8 @@
 //! `struct` and `zlib` from the field table of U-Boot `include/image.h` (v2025.10), not by this crate.
 
 use vmlinuxkit::{
-    Arch, Compression, Error, Kind, UIMAGE_HEADER_LEN, UImageHeader, identify, uimage_arch_name,
-    uimage_comp_name, uimage_os_name, uimage_type_name,
+    Arch, Compression, Error, Kind, UIMAGE_HEADER_LEN, UIMAGE_MAX_PARTS, UImageHeader, identify,
+    uimage_arch_name, uimage_comp_name, uimage_os_name, uimage_type_name,
 };
 
 const DATA: &[u8] = b"KERNELDATA!";
@@ -213,4 +213,89 @@ fn ident_uimage() {
     x[3] ^= 1;
     assert_eq!(identify(&x).kind, Kind::Unknown);
     assert_eq!(identify(&b[..3]).kind, Kind::Unknown);
+}
+
+/// A multi-file image from the comment on multi-file images in `include/image.h` and `mkimage`'s
+/// `copy_datafile`: the sizes big-endian, a zero, then the files, each but the last padded to 4 bytes.
+fn multi(files: &[&[u8]]) -> Vec<u8> {
+    let mut data = Vec::new();
+    for f in files {
+        data.extend_from_slice(&u32::try_from(f.len()).unwrap().to_be_bytes());
+    }
+    data.extend_from_slice(&[0; 4]);
+    for (i, f) in files.iter().enumerate() {
+        data.extend_from_slice(f);
+        if i + 1 < files.len() {
+            data.resize(data.len().next_multiple_of(4), 0);
+        }
+    }
+    wrap(4, &data)
+}
+
+fn wrap(image_type: u8, data: &[u8]) -> Vec<u8> {
+    let mut b = image();
+    b.truncate(UIMAGE_HEADER_LEN);
+    b[12..16].copy_from_slice(&u32::try_from(data.len()).unwrap().to_be_bytes());
+    b[30] = image_type;
+    b.extend_from_slice(data);
+    b
+}
+
+fn parts(b: &[u8]) -> Result<Vec<(usize, Vec<u8>)>, Error> {
+    let m = UImageHeader::parse(b).unwrap().multi(b)?.expect("multi");
+    let v: Vec<_> = m.parts().map(|p| (p.offset, p.data.to_vec())).collect();
+    assert_eq!(v.len(), m.len());
+    assert_eq!(v.is_empty(), m.is_empty());
+    Ok(v)
+}
+
+#[test]
+fn uimage_multi() {
+    let b = multi(&[b"KERNEL", b"RAMD", b"DTB"]);
+    // 64 header bytes and a 16-byte list; "KERNEL" is padded to 8.
+    assert_eq!(
+        parts(&b),
+        Ok(vec![
+            (80, b"KERNEL".to_vec()),
+            (88, b"RAMD".to_vec()),
+            (92, b"DTB".to_vec()),
+        ])
+    );
+    assert_eq!(&b[88..92], b"RAMD");
+    assert_eq!(parts(&multi(&[b"x"])), Ok(vec![(72, b"x".to_vec())]));
+    assert_eq!(parts(&multi(&[])), Ok(vec![]));
+    // Only type 4 has a size list.
+    let kernel = wrap(2, b"\0\0\0\x01\0\0\0\0k");
+    assert_eq!(
+        UImageHeader::parse(&kernel).unwrap().multi(&kernel),
+        Ok(None)
+    );
+}
+
+#[test]
+fn uimage_multi_hostile() {
+    let good = multi(&[b"KERNEL", b"RAMDISK"]);
+    // `ih_size` past the end of the file.
+    assert_eq!(parts(&good[..good.len() - 1]), Err(Error::OutOfRange));
+    let size = |sizes: &[u32], tail: &[u8]| {
+        let mut data: Vec<u8> = sizes.iter().flat_map(|s| s.to_be_bytes()).collect();
+        data.extend_from_slice(tail);
+        wrap(4, &data)
+    };
+    // No terminating zero inside the data, even when the file goes on with one.
+    let mut open = size(&[1], b"");
+    open.extend_from_slice(&[0; 8]);
+    assert_eq!(parts(&open), Err(Error::OutOfRange));
+    assert_eq!(parts(&wrap(4, b"")), Err(Error::OutOfRange));
+    // A part longer than what is left, by one byte and by 4 GiB.
+    assert_eq!(parts(&size(&[4, 0], b"abc")), Err(Error::OutOfRange));
+    assert_eq!(parts(&size(&[u32::MAX, 0], b"abc")), Err(Error::OutOfRange));
+    // The second part starts after the padding, which has to be there.
+    assert_eq!(parts(&size(&[1, 1, 0], b"ab")), Err(Error::OutOfRange));
+    let many = |n: usize| size(&[vec![4u32; n], vec![0]].concat(), &vec![7; 4 * n]);
+    assert_eq!(
+        parts(&many(UIMAGE_MAX_PARTS)).map(|v| v.len()),
+        Ok(UIMAGE_MAX_PARTS)
+    );
+    assert_eq!(parts(&many(UIMAGE_MAX_PARTS + 1)), Err(Error::OutOfRange));
 }
