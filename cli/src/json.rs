@@ -424,10 +424,12 @@ pub fn render_full(file: &str, r: &Report<'_>, data: &[u8]) -> String {
         Some(x) => {
             let _ = write!(
                 o,
-                ",\"x86\":{{\"boot_protocol\":\"{}.{:02}\",\"setup_sects\":{},\"loaded_high\":{},\"relocatable\":{}",
+                ",\"x86\":{{\"boot_protocol\":\"{}.{:02}\",\"setup_sects\":{},\"root_flags\":{},\"vid_mode\":{},\"loaded_high\":{},\"relocatable\":{}",
                 x.protocol >> 8,
                 x.protocol & 0xff,
                 x.setup_sects(),
+                x.root_flags,
+                x.vid_mode,
                 x.loadflags.loaded_high,
                 x.relocatable.map_or("null".to_string(), |b| b.to_string()),
             );

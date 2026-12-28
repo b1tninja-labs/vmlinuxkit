@@ -11,13 +11,16 @@ fn parse(img: &[u8]) -> X86Setup<'_> {
 
 #[test]
 fn x86_hdr_fields() {
-    let img = Bz {
+    let mut img = Bz {
         loader: 0x07,
         ..Bz::default()
     }
     .build();
+    img[0x1f2..0x1f4].copy_from_slice(&0x0201u16.to_le_bytes()); // root_flags
+    img[0x1fa..0x1fc].copy_from_slice(&0xfffdu16.to_le_bytes()); // vid_mode
     let s = parse(&img);
     assert_eq!(s.protocol, 0x020f);
+    assert_eq!((s.root_flags, s.vid_mode), (0x0201, 0xfffd));
     assert_eq!(s.setup_sects_raw, 15);
     assert_eq!(s.syssize, Some(0x0001_2345));
     assert_eq!(s.type_of_loader, 7);
@@ -317,7 +320,7 @@ fn x86_real() {
 /// The same real bzImage against `file(1)`, which reads the setup header on its own: `VMLINUXKIT_REAL_BZIMAGE_FILE` is
 /// the text of `file -b <image>` (file 5.x with the Linux kernel magic), made outside this crate.
 #[test]
-#[allow(clippy::many_single_char_names)]
+#[allow(clippy::many_single_char_names, clippy::too_many_lines)]
 #[ignore = "x86.real: set VMLINUXKIT_REAL_BZIMAGE and VMLINUXKIT_REAL_BZIMAGE_FILE (the output of `file -b`)"]
 fn x86_real_file_tool() {
     let data = std::fs::read(std::env::var("VMLINUXKIT_REAL_BZIMAGE").unwrap()).unwrap();
@@ -336,14 +339,43 @@ fn x86_real_file_tool() {
         let at = text.find(key).unwrap_or_else(|| panic!("{key} in {text}")) + key.len();
         text[at..].split([',', ' ']).next().unwrap()
     };
-    // version <string>, RO-rootFS
-    let v = text
-        .split_once("version ")
-        .unwrap()
-        .1
-        .split_once(", RO-rootFS")
-        .unwrap()
-        .0;
+    // "version <string>", then whichever of the root and video mode words `file` prints, then the setup size.
+    let tail = text.split_once("version ").unwrap().1;
+    let end = [
+        ", RO-rootFS",
+        ", RW-rootFS",
+        ", Normal VGA",
+        ", Extended VGA",
+        ", Prompt for Videomode",
+        ", Video mode ",
+        ", setup size ",
+    ]
+    .iter()
+    .filter_map(|m| tail.find(m))
+    .min()
+    .unwrap();
+    let (v, words) = tail.split_at(end);
+    let words = &words[..words.find(", setup size ").unwrap()];
+    // `file` names root_flags 1 and 0 and prints nothing for another value (boot.rst: any non-zero is read-only).
+    let root = [(", RO-rootFS", 1u16), (", RW-rootFS", 0)]
+        .iter()
+        .find(|(m, _)| words.contains(m))
+        .map(|&(_, n)| n);
+    assert_eq!(root, Some(s.root_flags).filter(|&n| n <= 1), "{words}");
+    // `file` names the three `vga=` values of boot.rst, prints a number for one from 1 to 0x7fff and nothing else.
+    let video = if words.contains(", Normal VGA") {
+        Some(0xffff)
+    } else if words.contains(", Extended VGA") {
+        Some(0xfffe)
+    } else if words.contains(", Prompt for Videomode") {
+        Some(0xfffd)
+    } else {
+        words
+            .split_once(", Video mode ")
+            .map(|(_, n)| u16::try_from(num(n.split(',').next().unwrap())).unwrap())
+    };
+    let shown = matches!(s.vid_mode, 1..=0x7fff | 0xfffd..=0xffff);
+    assert_eq!(video, shown.then_some(s.vid_mode), "{words}");
     // file(1) stops reading the string at a limit of its own, so a longer string is compared by prefix.
     let ours = s.version_string.unwrap();
     assert!(ours.starts_with(v.as_bytes()), "{v}");
@@ -418,6 +450,41 @@ fn x86_real_file_tool() {
     );
     assert_eq!(flag(|x| x.efi_kexec), has("EFI kexec boot support"));
     assert_eq!(flag(|x| x.raw & 0x20 != 0), has("xloadflags bit 5"));
+}
+
+/// The fields `file(1)` does not print, against a second reader of the raw header written outside this crate:
+/// `VMLINUXKIT_REAL_BZIMAGE_HEADER` is its output, `name=value` lines in decimal with `none` for a field the protocol
+/// version does not have, named as in the boot.rst field table.
+#[test]
+#[ignore = "x86.real: set VMLINUXKIT_REAL_BZIMAGE and VMLINUXKIT_REAL_BZIMAGE_HEADER (an independent header reader)"]
+fn x86_real_header_reader() {
+    let data = std::fs::read(std::env::var("VMLINUXKIT_REAL_BZIMAGE").unwrap()).unwrap();
+    let text =
+        std::fs::read_to_string(std::env::var("VMLINUXKIT_REAL_BZIMAGE_HEADER").unwrap()).unwrap();
+    let s = vmlinuxkit::identify(&data).x86.expect("setup header");
+    let opt = |v: Option<u64>| v.map_or_else(|| "none".to_string(), |n| n.to_string());
+    let ours = [
+        ("root_flags", opt(Some(s.root_flags.into()))),
+        ("vid_mode", opt(Some(s.vid_mode.into()))),
+        ("loadflags", opt(Some(s.loadflags.raw.into()))),
+        ("type_of_loader", opt(Some(s.type_of_loader.into()))),
+        ("ext_loader_ver", opt(s.ext_loader_ver.map(Into::into))),
+        ("ext_loader_type", opt(s.ext_loader_type.map(Into::into))),
+        ("code32_start", opt(Some(s.code32_start.into()))),
+        ("kernel_alignment", opt(s.kernel_alignment.map(Into::into))),
+        ("min_alignment", opt(s.min_alignment.map(Into::into))),
+        ("relocatable_kernel", opt(s.relocatable.map(Into::into))),
+        ("pref_address", opt(s.pref_address)),
+        ("hardware_subarch", opt(s.hardware_subarch.map(Into::into))),
+        (
+            "kernel_info_offset",
+            opt(s.kernel_info_offset.map(Into::into)),
+        ),
+    ];
+    assert_eq!(text.lines().count(), ours.len(), "{text}");
+    for (line, (name, value)) in text.lines().zip(&ours) {
+        assert_eq!(line, format!("{name}={value}"));
+    }
 }
 
 /// A bzImage with the loader bytes `type_of_loader`, `ext_loader_ver` (0x226) and `ext_loader_type` (0x227).
