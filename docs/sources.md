@@ -577,11 +577,21 @@ For `vmlinux.base`. Read with `curl` from raw.githubusercontent.com at release t
   `arch/x86/boot/header.S` writes `pref_address: .quad LOAD_PHYSICAL_ADDR` and sets `XLF_KERNEL_64` in `xloadflags`
   only under `CONFIG_X86_64`. `arch/x86/kernel/vmlinux.lds.S` places every section `AT(ADDR - LOAD_OFFSET)`, so
   `p_paddr` is the physical address.
-- **arm64** (`arch/arm64/include/asm/memory.h`): `KIMAGE_VADDR` is `MODULES_END`. With 48-bit addresses and no KASAN
-  the regions below it start at `_PAGE_END(48)`, `0xffff800000000000`: at v5.4, v5.11, v5.15 and v5.16 a 128 MiB BPF
-  region and a 128 MiB module region (`0xffff800010000000`); at v5.17, v5.19, v6.0 to v6.4 the module region alone,
-  128 MiB (`0xffff800008000000`); at v6.5, v6.6, v6.12 and v6.18 it is 2 GiB (`0xffff800080000000`). Other
-  `VA_BITS` values and, before v5.11, KASAN move it. Releases before v5.4 and v5.5 to v5.10 were not read.
+- **arm64** (`arch/arm64/include/asm/memory.h`, `arch/arm64/Makefile`, `arch/arm64/kernel/vmlinux.lds.S`):
+  `KIMAGE_VADDR` is `MODULES_END`, and `_text` is at `KIMAGE_VADDR` plus `TEXT_OFFSET` while the linker script adds
+  one (`0x80000` unless `CONFIG_ARM64_RANDOMIZE_TEXT_OFFSET`, up to v5.7; `0x0` at v5.8 and v5.9; gone at v5.10).
+  With 48-bit addresses and no KASAN (read 2026-12-27 for v4.6 to v5.11):
+  - v4.6 to v4.20, every release: a 128 MiB module region at `VA_START`, `0xffff000000000000`; `_text`
+    `0xffff000008080000`. v4.5 links at `PAGE_OFFSET` instead and is not in the table.
+  - v5.0 to v5.3: a 128 MiB BPF region before the module region; `0xffff000010080000`.
+  - v5.4 to v5.7: the regions start at `_PAGE_END(48)`, `0xffff800000000000`; `0xffff800010080000`.
+  - v5.8 to v5.11, v5.15 and v5.16: no text offset; `0xffff800010000000`. Before this reading the crate gave this
+    value from v5.4 on, which left out `TEXT_OFFSET`.
+  - v5.17, v5.19, v6.0 to v6.4: the module region alone, 128 MiB (`0xffff800008000000`); at v6.5, v6.6, v6.12 and
+    v6.18 it is 2 GiB (`0xffff800080000000`).
+
+  Other `VA_BITS` values (the v4.6 defconfig names none, and Kconfig then defaults to 39 with 4K pages) and, before
+  v5.11, KASAN move it. v5.12 to v5.14 were not read.
 - **arm** (v6.12 and v6.18): the text is linked at `KERNEL_OFFSET + TEXT_OFFSET` (`arch/arm/kernel/vmlinux.lds.S`),
   `arch/arm/Kconfig` defaults `PAGE_OFFSET` to `0xC0000000`, and `arch/arm/Makefile` has `textofs-y := 0x00008000`
   with platform overrides.
@@ -625,6 +635,22 @@ Real kernels (outside the repository, ignored test `vmlinux_base_cases_real`), e
 `_stext` differs from `_text` in the arm, arm64, MIPS, LoongArch and 4.4 x86 maps. Debian armhf 6.12.117 (no
 `System.map`) lists `_stext` `0xc0300000` and no `_text`; its export tables resolve 10788 entries when the image is
 placed at `0xc0208000` and none at `0xc0300000`, `0xc0008000` or `0xc0108000`.
+
+## `--recover` on 32-bit ARM without `_text` (2026-12-27)
+
+No download. A table built without `KALLSYMS_ALL` can drop `_text`, and `_stext` is up to megabytes above it (see
+above), so `cli/src/recover.rs` tries `ARM_PAGE_OFFSETS` (the largest not above `_stext`) plus each
+`ARM_TEXT_OFFSETS` not above `_stext`, and takes the one base whose export tables give the values the `kallsyms`
+table gives the same names: at least 8 (the crate's choice, the length of the shortest run) and more than half of the
+exports the table names, and only one candidate. Without `_end` any address from the base on counts as loaded, since
+exported variables lie in `.bss`. Real kernels:
+
+| Kernel | Base chosen | Independent record |
+|---|---|---|
+| Debian armhf 6.12.117 (no `_text`, no `_end`, no `System.map`) | `0xc0208000`, 10788 exports, 10122 of 10122 values agree | the kernel's own `kallsyms` only |
+| Alpine armv7 7.3.9, 4.19.118, 5.4.143 with the chooser forced (they have `_text`), with and without `_end` | `0x80008000`, `0x80208000`, `0x80208000` | equal to `_text` of each `System.map`; 10464, 7243, 8030 exports, equal to its `__ksymtab_*` lines |
+
+The forced runs were made by editing the condition out for the run; no test repeats them.
 
 ## Not read yet
 

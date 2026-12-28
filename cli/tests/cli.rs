@@ -1556,3 +1556,109 @@ fn cli_uki_listing_real() {
     assert_eq!(seen, out.matches("\"virtual_size\":").count());
     assert!(seen > 3, "{seen}");
 }
+
+/// A raw 32-bit ARM `Image` linked at `base`: a `kallsyms` table without `_text`, as a kernel built without
+/// `KALLSYMS_ALL` has it, `init_uts_ns`, and the export tables. `shift` moves every export's symbol away from
+/// the value its table entry holds.
+fn arm_image(base: u64, first: &str, machine: &str, shift: u64) -> (Vec<u8>, ksymtab::Image) {
+    const TABLES: usize = 0x8000;
+    let stext = 0xc030_0000u64;
+    let mut exports = ksymtab::symbols(stext);
+    for s in &mut exports {
+        // A `.bss` object, past the file, in no symbol table.
+        if s.name == "jiffies" {
+            s.value = 0xc100_0000;
+        }
+    }
+    let mut syms = vec![kallsyms::Sym {
+        addr: stext,
+        kind: b'T',
+        name: first.into(),
+    }];
+    let mut listed: Vec<_> = exports.iter().filter(|s| s.name != "jiffies").collect();
+    listed.sort_by_key(|s| s.value);
+    syms.extend(listed.iter().map(|s| kallsyms::Sym {
+        addr: s.value + shift,
+        kind: b'T',
+        name: s.name.clone(),
+    }));
+    syms.extend(
+        kallsyms::symbols(300, stext + 0x10_0000, false)
+            .into_iter()
+            .filter(|s| !s.name.starts_with("_text") && !s.name.starts_with("_stext")),
+    );
+    let spec = kallsyms::Spec {
+        encoding: kallsyms::Encoding::BaseRelative,
+        pointer: 4,
+        elf: false,
+        base,
+        ..kallsyms::Spec::v7()
+    };
+    let mut image = kallsyms::build(&spec, &syms).image;
+    for (i, f) in ["Linux", "(none)", "6.12.0-t", "#1 SMP", machine, "(none)"]
+        .iter()
+        .enumerate()
+    {
+        let at = 0x7000 + 65 * i;
+        assert!(i > 0 || image.len() <= at, "the tables reach the uts name");
+        image.resize(image.len().max(at + 65), 0);
+        image[at..at + f.len()].copy_from_slice(f.as_bytes());
+    }
+    assert!(image.len() <= TABLES);
+    image.resize(TABLES, 0);
+    let tables = ksymtab::build_at(
+        ksymtab::Opts {
+            bits: 32,
+            shape: ksymtab::Shape::Abs3,
+            split: ksymtab::Split::Two,
+            machine: 40,
+            ..ksymtab::Opts::default()
+        },
+        exports,
+        0,
+        base + TABLES as u64,
+    );
+    image.extend_from_slice(&tables.bytes[ksymtab::SEG..]);
+    (image, tables)
+}
+
+/// Without `_text` the base of a 32-bit ARM image is one of the documented ones, chosen by the image's own
+/// export tables and symbols; `_stext` is not it.
+#[test]
+fn cli_recovery_arm_base_without_text() {
+    for base in [0xc020_8000u64, 0xc000_8000] {
+        let (image, tables) = arm_image(base, "_stext", "arm", 0);
+        let (out, _) = recover("arm.img", &image, &["--exports"]);
+        assert!(
+            out.contains(&format!("\"exports\":{}", tables.syms.len())),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!(
+                "\"image_base\":\"{base:#x}\",\"image_base_from\":\"documented-arm-bases\",\"values_agreeing\":39,\"values_compared\":39"
+            )),
+            "{out}"
+        );
+        assert!(out.contains(&export_list(&tables.syms, |v| v)), "{out}");
+        let f = scratch("arm.img", &image);
+        let out = run(&["--text", "--recover", f.to_str().unwrap()]).stdout;
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains(&format!(
+                "image base {base:#x}: a documented ARM base, 39 of 39"
+            )),
+            "{out}"
+        );
+    }
+    // Symbols that disagree with the export values, a base that is not documented, and a machine that is not
+    // ARM select nothing.
+    for (base, machine, shift) in [
+        (0xc020_8000, "arm", 4),
+        (0xc021_0000, "arm", 0),
+        (0xc020_8000, "mips", 0),
+    ] {
+        let (image, _) = arm_image(base, "_stext", machine, shift);
+        let (out, _) = recover("arm-no.img", &image, &[]);
+        assert!(out.contains("\"ksymtab\":{\"found\":false"), "{out}");
+    }
+}

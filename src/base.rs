@@ -168,18 +168,39 @@ const fn default_base(
 }
 
 /// x86: `CONFIG_PHYSICAL_START` 0x1000000 (and `CONFIG_PAGE_OFFSET` 0xC0000000 for 32-bit), read at v6.12 and
-/// v6.18. arm64: `KIMAGE_VADDR` with 48-bit virtual addresses and no KASAN, read at v5.4 to v6.18; it moved at
-/// v5.17 and v6.5. arm: `PAGE_OFFSET` 0xC0000000 plus `TEXT_OFFSET` 0x8000, read at v4.19 to v7.3. Both halves of
+/// v6.18. arm64: `KIMAGE_VADDR` plus `TEXT_OFFSET` (`0x80000` before v5.8, then none), with 48-bit virtual
+/// addresses and no KASAN, read at v4.6 to v6.18; it moved at v5.0, v5.4, v5.8, v5.17 and v6.5. arm: `PAGE_OFFSET` 0xC0000000 plus `TEXT_OFFSET` 0x8000, read at v4.19 to v7.3. Both halves of
 /// the arm value are configuration choices that distributions change: [`ARM_PAGE_OFFSETS`] and
 /// [`ARM_TEXT_OFFSETS`].
-pub const DEFAULT_BASES: [DefaultBase; 6] = [
+pub const DEFAULT_BASES: [DefaultBase; 9] = [
     default_base(Arch::X86, 64, 0xffff_ffff_8100_0000, None, None),
     default_base(Arch::X86, 32, 0xc100_0000, None, None),
     default_base(
         Arch::Arm64,
         64,
-        0xffff_8000_1000_0000,
+        0xffff_0000_0808_0000,
+        Some((4, 6)),
+        Some((4, 20)),
+    ),
+    default_base(
+        Arch::Arm64,
+        64,
+        0xffff_0000_1008_0000,
+        Some((5, 0)),
+        Some((5, 3)),
+    ),
+    default_base(
+        Arch::Arm64,
+        64,
+        0xffff_8000_1008_0000,
         Some((5, 4)),
+        Some((5, 7)),
+    ),
+    default_base(
+        Arch::Arm64,
+        64,
+        0xffff_8000_1000_0000,
+        Some((5, 8)),
         Some((5, 16)),
     ),
     default_base(
