@@ -10,6 +10,10 @@ A `file`-style command for Linux kernel images. It prints one JSON object per in
 `entry` are absolute addresses, `load_offset` is counted from a base the boot loader chooses, and `entry_offset` from
 the place the image is loaded at (the 64-bit entry of an x86 kernel, the EFI entry point of a PE image).
 
+A FIT also has a `fit` member (the default configuration and, for each image, what it says and where its bytes are; at
+most 128 images) and a unified kernel image a `uki` member (the profile count and the PE sections). `--text` prints
+the same. Nothing is extracted or decompressed.
+
 `--recover` also searches an uncompressed image (a `vmlinux` or a raw `Image`) for `kallsyms` and the export tables,
 and reports the `init_uts_ns` name, the embedded configuration's range and whether the version strings agree. It prints
 a summary; `--symbols` and `--exports` (each implies `--recover`) list every entry. Every recovered table says its

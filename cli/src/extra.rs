@@ -3,7 +3,7 @@
 
 use crate::boot::Boot;
 use vmlinuxkit::{
-    Banner, Error, KernelInfo, Kind, KnownNote, PeImage, Report, Vmlinux, find_banner,
+    Banner, Error, Fit, KernelInfo, Kind, KnownNote, PeImage, Report, Uki, Vmlinux, find_banner,
 };
 
 /// Everything gathered from one image; each part is `None` when the image does not have it.
@@ -16,6 +16,8 @@ pub struct Extra<'a> {
     pub vmlinux: Option<Vmlinux<'a>>,
     /// The banner found by a search; it is a heuristic result, not a parsed field.
     pub banner: Option<Banner<'a>>,
+    pub fit: Option<Fit<'a>>,
+    pub uki: Option<Uki<'a>>,
 }
 
 impl<'a> Extra<'a> {
@@ -37,6 +39,12 @@ impl<'a> Extra<'a> {
         } else {
             None
         };
+        let fit = (r.kind == Kind::Fit)
+            .then(|| Fit::parse(data).ok())
+            .flatten();
+        let uki = (r.kind == Kind::Uki)
+            .then(|| Uki::parse(data).ok())
+            .flatten();
         Self {
             pe,
             boot,
@@ -44,6 +52,8 @@ impl<'a> Extra<'a> {
             kernel_info_issue,
             vmlinux,
             banner,
+            fit,
+            uki,
         }
     }
 }

@@ -18,6 +18,10 @@ use vmlinuxkit::{
 /// this bound holds whatever the library hands over, and a name it cuts is marked.
 const MAX_NAME_OUT: usize = 512;
 
+/// The checks every `init_uts_ns` name found passed, and every embedded configuration.
+const UTS_CHECKS: &[&str] = &["six-nul-padded-fields", "sysname-linux", "domainname-none"];
+const IKCONFIG_CHECKS: &[&str] = &["ikcfg-start", "gzip-header", "ikcfg-end"];
+
 /// What to print beyond the summary.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Lists {
@@ -533,10 +537,7 @@ fn metadata_json(o: &mut String, r: &Recovery<'_>) {
                 r.uts_copies,
                 u.is_complete()
             );
-            js_array(
-                o,
-                &["six-nul-padded-fields", "sysname-linux", "domainname-none"],
-            );
+            js_array(o, UTS_CHECKS);
             o.push_str("}}");
         }
         None => o.push_str("null"),
@@ -551,7 +552,7 @@ fn metadata_json(o: &mut String, r: &Recovery<'_>) {
                 c.data.len(),
                 c.trailer.isize
             );
-            js_array(o, &["ikcfg-start", "gzip-header", "ikcfg-end"]);
+            js_array(o, IKCONFIG_CHECKS);
             o.push_str("}}");
         }
         Err(e) => {
@@ -733,25 +734,31 @@ pub fn text(w: &mut impl Write, r: &Recovery<'_>, lists: Lists) -> io::Result<()
         writeln!(w, "  banner (found by search): {}", escape_bytes(b.text))?;
     }
     match &r.uts {
-        Some(u) => writeln!(
-            w,
-            "  uts (heuristic): {} {} {} {} ({} copies)",
-            escape_bytes(u.sysname),
-            escape_bytes(u.release),
-            escape_bytes(u.version),
-            escape_bytes(u.machine),
-            r.uts_copies
-        )?,
+        Some(u) => {
+            writeln!(
+                w,
+                "  uts (heuristic): {} {} {} {} ({} copies)",
+                escape_bytes(u.sysname),
+                escape_bytes(u.release),
+                escape_bytes(u.version),
+                escape_bytes(u.machine),
+                r.uts_copies
+            )?;
+            writeln!(w, "    checks: {}", UTS_CHECKS.join(", "))?;
+        }
         None => writeln!(w, "  uts: not found (searched)")?,
     }
     match &r.ikconfig {
-        Ok(c) => writeln!(
-            w,
-            "  ikconfig (heuristic): gzip at {:#x}, {} bytes, {} inflated (not inflated or checked here)",
-            c.offset,
-            c.data.len(),
-            c.trailer.isize
-        )?,
+        Ok(c) => {
+            writeln!(
+                w,
+                "  ikconfig (heuristic): gzip at {:#x}, {} bytes, {} inflated (not inflated or checked here)",
+                c.offset,
+                c.data.len(),
+                c.trailer.isize
+            )?;
+            writeln!(w, "    checks: {}", IKCONFIG_CHECKS.join(", "))?;
+        }
         Err(e) => writeln!(w, "  ikconfig: not found (searched): {e}")?,
     }
     let pairs: Vec<String> = r.pairs().map(|(n, v)| format!("{n} {v}")).collect();
