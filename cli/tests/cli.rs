@@ -295,8 +295,25 @@ fn cli_boot_flat_images() {
     let mut r = vec![0u8; 64];
     put(&mut r, 8, &0x40_0000u64.to_le_bytes());
     put(&mut r, 0x38, b"RSC\x05");
+    // No `image_size`: U-Boot's `booti` refuses the image, so no entry rule applies.
+    boot(
+        "boot-riscv-nosize",
+        &r,
+        ["", "0x400000", "", ""],
+        &["load offset: 0x400000"],
+    );
+    put(&mut r, 0x10, &0x1000u64.to_le_bytes());
     boot(
         "boot-riscv",
+        &r,
+        ["", "0x400000", "", "0x0"],
+        &["load offset: 0x400000", "entry offset: 0x0"],
+    );
+    // Only the deprecated magic: `booti` checks `magic2`.
+    put(&mut r, 0x30, b"RISCV\0\0\0");
+    put(&mut r, 0x38, &[0; 4]);
+    boot(
+        "boot-riscv-old",
         &r,
         ["", "0x400000", "", ""],
         &["load offset: 0x400000"],
@@ -364,6 +381,35 @@ fn cli_boot_containers() {
         &["entry offset: 0x1230"],
     );
     boot("boot-pe-none", &pe(0x8664, 0), ["", "", "", ""], &[]);
+
+    // `ImageBase` (PE32+, offset 24 of the optional header at 0x58) is a preference while the image can be
+    // relocated, and the load address once `IMAGE_FILE_RELOCS_STRIPPED` (Characteristics, 0x56) is set.
+    let mut based = pe(0x8664, 0x1230);
+    put(&mut based, 0x70, &0x1_4000_0000u64.to_le_bytes());
+    boot(
+        "boot-pe-preferred",
+        &based,
+        ["", "", "", "0x1230"],
+        &["entry offset: 0x1230"],
+    );
+    based[0x56] = 1;
+    boot(
+        "boot-pe-fixed",
+        &based,
+        ["0x140000000", "", "0x140001230", "0x1230"],
+        &[
+            "load address: 0x140000000",
+            "entry point: 0x140001230",
+            "entry offset: 0x1230",
+        ],
+    );
+    put(&mut based, 0x70, &0u64.to_le_bytes());
+    boot(
+        "boot-pe-fixed-zero",
+        &based,
+        ["", "", "", "0x1230"],
+        &["entry offset: 0x1230"],
+    );
 
     let mut z = pe(0xaa64, 0x2000);
     put(&mut z, 0, b"MZ\0\0zimg");

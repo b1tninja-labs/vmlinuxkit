@@ -896,14 +896,23 @@ Read for `cli.boot`, from the pinned copy of the kernel documentation at tag **v
 - **arm64** (`Documentation/arch/arm64/booting.rst`): the image is placed `text_offset` bytes from a 2 MB aligned base and
   called there (entry offset 0); `text_offset` is 0x80000 when `image_size` is 0.
 - **RISC-V** (`Documentation/arch/riscv/boot-image-header.rst`): `text_offset` is the image load offset. No entry rule is
-  stated there, so none is reported.
+  stated there. The entry offset 0 comes from U-Boot **v2025.10**, read 2026-12-28 through raw.githubusercontent.com (a
+  summarising fetcher, "as extracted"; GPL-2.0+, nothing copied): `arch/riscv/lib/image.c` `booti_setup` refuses an image
+  whose `magic` at 0x38 is not `LINUX_RISCV_IMAGE_MAGIC` (0x05435352) or whose `image_size` is 0; `cmd/booti.c` moves the
+  image when needed and sets `images->ep` to the address it then starts at; `arch/riscv/lib/bootm.c` `boot_jump_linux`
+  calls `images->ep`. So the offset is 0 for an image `booti` accepts and `null` otherwise. It is what that boot loader
+  does, not a statement in the image; no other loader was read.
 - **32-bit ARM** (`Documentation/arch/arm/booting.rst`): the loader jumps to the first instruction of the image (entry
   offset 0). The word at 0x28 is the "absolute load/run zImage address" (`head.S`, above). A 0 there is reported as no
   address: the Debian armhf zImage above stores 0, which is how a position-independent build links (an inference; the
   linker script's `TEXT_START` was not re-read).
 - **LoongArch** (`Documentation/arch/loongarch/booting.rst`): `kernel_entry` and `load_offset` ("from start of RAM").
 - **PE, UKI, zboot** (`D:\reference\msdocs`, `pe-format.json`, "Optional Header Standard Fields"):
-  `AddressOfEntryPoint` is relative to the image base and is zero when there is no entry point.
+  `AddressOfEntryPoint` is relative to the image base and is zero when there is no entry point. `ImageBase` (optional
+  header offset 28, 4 bytes, PE32; 24, 8 bytes, PE32+) is the *preferred* load address ("Optional Header
+  Windows-Specific Fields"), so it is reported as a load address only when `IMAGE_FILE_RELOCS_STRIPPED` (0x0001,
+  "Characteristics": the image "must therefore be loaded at its preferred base address") is set and it is not 0; the
+  absolute entry point is then `ImageBase` plus `AddressOfEntryPoint`. The LoongArch header rule takes precedence.
 - **ELF** (`D:\reference\elf`, `gabi`, `4.eheader`): `e_entry` holds zero when the file has no entry point.
 - **uImage and FIT**: `ih_load`, `ih_ep` and the `load` and `entry` properties as stored (sources above). What U-Boot
   does with them for `kernel_noload` was not read.

@@ -1,14 +1,15 @@
 //! A small PE/COFF reader: the headers, the section table and the `.compat` entries of an EFI-stub image.
 //!
 //! Layouts are from the Microsoft PE format document (`pe-format`, "MS-DOS Stub", "Signature", "COFF File Header",
-//! "Optional Header Standard Fields", "Section Table"); the `.compat` entry layout is from the x86 kernel's
+//! "Characteristics", "Optional Header Standard Fields", "Optional Header Windows-Specific Fields",
+//! "Section Table"); the `.compat` entry layout is from the x86 kernel's
 //! `arch/x86/boot/header.S` (v6.12), the only place it is defined. Authenticode, imports, relocations and the
 //! other data directories belong to `pekit`.
 
 use core::fmt;
 
 use crate::Error;
-use crate::bytes::{slice, u8_at, u16_le, u32_le};
+use crate::bytes::{slice, u8_at, u16_le, u32_le, u64_le};
 
 /// Size of one section header.
 const SECTION_HEADER: usize = 40;
@@ -19,6 +20,8 @@ const MAX_SECTIONS: u16 = 96;
 const OPT_PE32: u16 = 0x10b;
 /// `PE32+` optional header magic.
 const OPT_PE32_PLUS: u16 = 0x20b;
+/// `IMAGE_FILE_RELOCS_STRIPPED` in the COFF `Characteristics`.
+const RELOCS_STRIPPED: u16 = 0x0001;
 
 /// One section header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +76,8 @@ pub struct PeImage<'a> {
     pub optional_magic: u16,
     /// `AddressOfEntryPoint`, an RVA.
     pub entry_rva: u32,
+    characteristics: u16,
+    image_base: Option<u64>,
 }
 
 impl fmt::Debug for PeImage<'_> {
@@ -111,6 +116,7 @@ impl<'a> PeImage<'a> {
         let machine = u16_le(d, coff).map_err(oor)?;
         let section_count = u16_le(d, coff + 2).map_err(oor)?;
         let opt_size = usize::from(u16_le(d, coff + 16).map_err(oor)?);
+        let characteristics = u16_le(d, coff + 18).map_err(oor)?;
         let opt = coff + 20;
         let optional = slice(d, opt, opt_size).map_err(oor)?;
         // Magic at 0 and AddressOfEntryPoint at 16..20 are the standard fields read here.
@@ -125,6 +131,12 @@ impl<'a> PeImage<'a> {
         if section_count > MAX_SECTIONS {
             return Err(Error::OutOfRange);
         }
+        // `ImageBase` is 4 bytes at 28 (PE32) or 8 bytes at 24 (PE32+), read only from inside the optional header.
+        let image_base = if optional_magic == OPT_PE32 {
+            u32_le(optional, 28).ok().map(u64::from)
+        } else {
+            u64_le(optional, 24).ok()
+        };
         let table = opt + opt_size;
         slice(d, table, usize::from(section_count) * SECTION_HEADER).map_err(oor)?;
         Ok(Self {
@@ -135,7 +147,23 @@ impl<'a> PeImage<'a> {
             section_count,
             optional_magic,
             entry_rva,
+            characteristics,
+            image_base,
         })
+    }
+
+    /// `ImageBase`, the address the image *prefers* to be loaded at; `None` when the optional header ends before
+    /// the field. A loader may place the image elsewhere unless [`Self::relocs_stripped`].
+    #[must_use]
+    pub const fn image_base(&self) -> Option<u64> {
+        self.image_base
+    }
+
+    /// `IMAGE_FILE_RELOCS_STRIPPED`: there are no base relocations, so the image must be loaded at
+    /// [`Self::image_base`].
+    #[must_use]
+    pub const fn relocs_stripped(&self) -> bool {
+        self.characteristics & RELOCS_STRIPPED != 0
     }
 
     /// The `index`th section header, or `None` past the table.
