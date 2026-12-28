@@ -244,9 +244,14 @@ pub fn build_with(o: Opts, syms: Vec<Sym>) -> Image {
 }
 
 /// As `build_with`, with `crc_pad` unused bytes between the CRC array and what follows it.
-pub fn build_padded(o: Opts, mut syms: Vec<Sym>, crc_pad: usize) -> Image {
+pub fn build_padded(o: Opts, syms: Vec<Sym>, crc_pad: usize) -> Image {
+    let base = if o.bits == 64 { BASE64 } else { BASE32 };
+    build_at(o, syms, crc_pad, base)
+}
+
+/// As `build_padded`, with the segment linked at `base`.
+pub fn build_at(o: Opts, mut syms: Vec<Sym>, crc_pad: usize, base: u64) -> Image {
     let wide = o.bits == 64;
-    let base = if wide { BASE64 } else { BASE32 };
     if !matches!(o.shape, Shape::Prel12 | Shape::Abs3) {
         for s in &mut syms {
             s.ns = None;

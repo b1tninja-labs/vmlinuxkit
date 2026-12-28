@@ -760,7 +760,10 @@ fn vmlinux_base() {
         .iter()
         .map(|d| (d.arch, d.bits, d.vaddr, d.since, d.until))
         .collect();
-    // arm64: `_PAGE_END(48)` plus the BPF and module regions below the image.
+    // arm64: `VA_START` (before v5.4) or `_PAGE_END(48)`, plus the BPF and module regions below the image, plus
+    // `TEXT_OFFSET` up to v5.7.
+    let va_start = 0u64.wrapping_sub(1 << 48);
+    let text_offset = 0x8_0000u64;
     let page_end = 0u64.wrapping_sub(1 << 47);
     let (m128, g2) = (128u64 << 20, 2u64 << 30);
     assert_eq!(
@@ -777,8 +780,29 @@ fn vmlinux_base() {
             (
                 Arch::Arm64,
                 64,
-                page_end + 2 * m128,
+                va_start + m128 + text_offset,
+                Some((4, 6)),
+                Some((4, 20))
+            ),
+            (
+                Arch::Arm64,
+                64,
+                va_start + 2 * m128 + text_offset,
+                Some((5, 0)),
+                Some((5, 3))
+            ),
+            (
+                Arch::Arm64,
+                64,
+                page_end + 2 * m128 + text_offset,
                 Some((5, 4)),
+                Some((5, 7))
+            ),
+            (
+                Arch::Arm64,
+                64,
+                page_end + 2 * m128,
+                Some((5, 8)),
                 Some((5, 16))
             ),
             (
@@ -800,7 +824,7 @@ fn vmlinux_base() {
     );
     assert_eq!(ARM_TEXT_OFFSETS, [0x8000, 0x10_8000, 0x20_8000, 0x30_8000]);
     assert_eq!(
-        DEFAULT_BASES[5].vaddr,
+        DEFAULT_BASES[8].vaddr,
         ARM_PAGE_OFFSETS[3] + ARM_TEXT_OFFSETS[0]
     );
 }

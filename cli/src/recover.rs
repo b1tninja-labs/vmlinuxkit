@@ -5,18 +5,22 @@
 
 use crate::json::{banner_block, string};
 use crate::text::escape_bytes;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use vmlinuxkit::{
-    AddressEncoding, Agreement, Arch, Banner, CrcState, Endian, EntryLayout, Error, IkConfig,
-    Kallsyms, KallsymsError, Kind, KsymImage, Ksymtab, Layout, Mapping, Method, PointerSource,
-    Report, SeqsCheck, Uki, UtsName, VersionAgreement, Vmlinux, find_banner, find_ikconfig,
-    find_uts_name, find_uts_names, version_agreement,
+    ARM_PAGE_OFFSETS, ARM_TEXT_OFFSETS, AddressEncoding, Agreement, Arch, Banner, CrcState, Endian,
+    EntryLayout, Error, IkConfig, Kallsyms, KallsymsError, Kind, KsymImage, Ksymtab, Layout,
+    Mapping, Method, PointerSource, Report, SeqsCheck, Uki, UtsName, VersionAgreement, Vmlinux,
+    find_banner, find_ikconfig, find_uts_name, find_uts_names, version_agreement,
 };
 
 /// The most bytes of one recovered name that are written (`KSYM_NAME_LEN`). The search refuses longer names;
 /// this bound holds whatever the library hands over, and a name it cuts is marked.
 const MAX_NAME_OUT: usize = 512;
+
+/// The fewest exports whose value equals the symbol of the same name before a candidate base is believed.
+const MIN_AGREEING: usize = 8;
 
 /// What to print beyond the summary.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -38,6 +42,17 @@ struct Exports<'a> {
     table: Ksymtab<'a>,
     /// Why the section headers could not be used, when that was not simply their absence.
     sections_issue: Option<Error>,
+    /// Set when the image's address was chosen among the documented 32-bit ARM bases.
+    chosen: Option<ChosenBase>,
+}
+
+/// A base chosen for a raw 32-bit ARM image whose symbol table has no `_text`, and why.
+#[derive(Debug, Clone, Copy)]
+struct ChosenBase {
+    base: u64,
+    /// Exports whose value equals the symbol of the same name, and exports the symbol table names at all.
+    agreeing: usize,
+    named: usize,
 }
 
 /// Everything `--recover` looks for in one image.
@@ -72,6 +87,7 @@ fn exports<'a>(
     r: &Report<'a>,
     data: &'a [u8],
     kallsyms: Option<&Kallsyms<'a>>,
+    uts: Option<&UtsName<'a>>,
 ) -> Result<Exports<'a>, NoExports> {
     if r.kind == Kind::Elf {
         let sections_issue = match Ksymtab::from_sections(data) {
@@ -79,6 +95,7 @@ fn exports<'a>(
                 return Ok(Exports {
                     table,
                     sections_issue: None,
+                    chosen: None,
                 });
             }
             Err(Error::Missing) => None,
@@ -90,6 +107,7 @@ fn exports<'a>(
         return Ok(Exports {
             table,
             sections_issue,
+            chosen: None,
         });
     }
     // A raw image: the header says the word size and byte order, else a found symbol table does.
@@ -109,34 +127,99 @@ fn exports<'a>(
     let memory = r.arm64.as_ref().map_or(0, |a| a.image_size);
     // A table that stores absolute addresses (a 32-bit ARM kernel) says where the image is linked; absolute
     // export entries need that base. Place-relative tables do not depend on it.
-    let base = kallsyms
-        .filter(|k| k.evidence().mapping == Mapping::Stored)
-        .and_then(Kallsyms::text_address)
-        .unwrap_or(0);
+    let stored = kallsyms.filter(|k| k.evidence().mapping == Mapping::Stored);
     // Exported variables can live in `.bss`, past the file's bytes; `_end` says how far memory goes.
-    let memory = if base != 0 {
-        kallsyms
-            .and_then(|k| k.lookup(b"_end"))
-            .and_then(|s| s.address.checked_sub(base))
-            .map_or(memory, |m| m.max(memory))
-    } else {
-        memory
+    let end = kallsyms.and_then(|k| k.lookup(b"_end")).map(|s| s.address);
+    let search = |base: u64, unbounded: bool| {
+        let memory = match end.and_then(|e| e.checked_sub(base)) {
+            Some(m) if base != 0 => m.max(memory),
+            // A table without `KALLSYMS_ALL` has no `_end`: nothing says where memory ends, so any address
+            // from the base on is taken.
+            None if unbounded => u64::from(u32::MAX).saturating_sub(base),
+            _ => memory,
+        };
+        let image = KsymImage::flat(data, base, memory, bits, endian, machine(r.arch, bits))?;
+        Ksymtab::search(&image)
     };
-    let image = KsymImage::flat(data, base, memory, bits, endian, machine(r.arch, bits))
-        .map_err(NoExports::Failed)?;
-    let table = Ksymtab::search(&image).map_err(NoExports::Failed)?;
+    // Without `_text`, `_stext` is not the base on 32-bit ARM: they are up to megabytes apart. The machine in
+    // `init_uts_ns` says ARM where the file has no header that does.
+    let is_arm = r.arch == Some(Arch::Arm) || uts.is_some_and(|u| u.machine.starts_with(b"arm"));
+    if let Some(k) = stored.filter(|k| bits == 32 && is_arm && k.lookup(b"_text").is_none()) {
+        let (table, chosen) = arm_base(k, |base| search(base, true)).map_err(NoExports::Failed)?;
+        return Ok(Exports {
+            table,
+            sections_issue: None,
+            chosen: Some(chosen),
+        });
+    }
+    let base = stored.and_then(Kallsyms::text_address).unwrap_or(0);
+    let table = search(base, false).map_err(NoExports::Failed)?;
     Ok(Exports {
         table,
         sections_issue: None,
+        chosen: None,
     })
+}
+
+/// The documented 32-bit ARM `_text` addresses that can precede `stext`: the `PAGE_OFFSET` of its memory split
+/// plus each `TEXT_OFFSET`, not above `_stext`.
+fn arm_candidates(stext: u64) -> impl Iterator<Item = u64> {
+    let page = ARM_PAGE_OFFSETS.into_iter().filter(|&p| p <= stext).max();
+    page.into_iter()
+        .flat_map(|p| ARM_TEXT_OFFSETS.into_iter().map(move |t| p + t))
+        .filter(move |&base| base <= stext)
+}
+
+/// Picks the candidate base at which the export tables are found and their values are those `kallsyms` gives
+/// the same names. Exactly one must qualify: otherwise the image selects none and there is no export table.
+fn arm_base<'a>(
+    k: &Kallsyms<'a>,
+    search: impl Fn(u64) -> Result<Ksymtab<'a>, Error>,
+) -> Result<(Ksymtab<'a>, ChosenBase), Error> {
+    let stext = k.lookup(b"_stext").ok_or(Error::Missing)?.address;
+    let mut wanted = HashSet::new();
+    let mut symbols: HashMap<Vec<u8>, Vec<u64>> = HashMap::new();
+    let tables: Vec<(u64, Ksymtab<'a>)> = arm_candidates(stext)
+        .filter_map(|base| Some((base, search(base).ok()?)))
+        .collect();
+    for (_, t) in &tables {
+        wanted.extend(t.exports().map(|x| x.name));
+    }
+    for s in k.symbols() {
+        let (name, cut) = capped(s.name.bytes());
+        if !cut && wanted.contains(name.as_slice()) {
+            symbols.entry(name).or_default().push(s.address);
+        }
+    }
+    let mut found = tables.into_iter().filter_map(|(base, table)| {
+        let (mut agreeing, mut named) = (0, 0);
+        for x in table.exports() {
+            if let Some(a) = symbols.get(x.name) {
+                named += 1;
+                agreeing += usize::from(a.contains(&x.value));
+            }
+        }
+        (agreeing >= MIN_AGREEING && agreeing * 2 > named).then_some((
+            table,
+            ChosenBase {
+                base,
+                agreeing,
+                named,
+            },
+        ))
+    });
+    match (found.next(), found.next()) {
+        (Some(one), None) => Ok(one),
+        _ => Err(Error::Missing),
+    }
 }
 
 impl<'a> Recovery<'a> {
     pub fn gather(r: &Report<'a>, data: &'a [u8]) -> Self {
         let kallsyms = Kallsyms::find(data);
-        let exports = exports(r, data, kallsyms.as_ref().ok());
-        let banner = find_banner(data);
         let uts = find_uts_name(data);
+        let exports = exports(r, data, kallsyms.as_ref().ok(), uts.as_ref());
+        let banner = find_banner(data);
         let uname = Uki::parse(data)
             .ok()
             .and_then(|u| u.profile(0).ok())
@@ -409,6 +492,15 @@ fn kallsyms_json(w: &mut impl Write, r: &Recovery<'_>, lists: Lists) -> io::Resu
     w.write_all(b"}")
 }
 
+/// The evidence for a base chosen among the documented ones.
+fn chosen_json(o: &mut String, c: ChosenBase) {
+    let _ = write!(
+        o,
+        ",\"image_base\":\"{:#x}\",\"image_base_from\":\"documented-arm-bases\",\"values_agreeing\":{},\"values_compared\":{}",
+        c.base, c.agreeing, c.named
+    );
+}
+
 #[allow(clippy::many_single_char_names)]
 fn ksymtab_json(w: &mut impl Write, r: &Recovery<'_>, lists: Lists) -> io::Result<()> {
     let found = match &r.exports {
@@ -472,6 +564,9 @@ fn ksymtab_json(w: &mut impl Write, r: &Recovery<'_>, lists: Lists) -> io::Resul
     js_array(&mut o, export_checks(t.method()));
     if t.method() == Method::Search {
         let _ = write!(o, ",\"stray_entries\":{}", t.stray_entries());
+    }
+    if let Some(c) = found.chosen {
+        chosen_json(&mut o, c);
     }
     if let Some(e) = found.sections_issue {
         o.push_str(",\"sections_issue\":");
@@ -689,6 +784,13 @@ fn ksymtab_text(w: &mut impl Write, r: &Recovery<'_>, lists: Lists) -> io::Resul
         )?;
     }
     writeln!(w, "    checks: {}", export_checks(t.method()).join(", "))?;
+    if let Some(c) = found.chosen {
+        writeln!(
+            w,
+            "    image base {:#x}: a documented ARM base, {} of {} export values equal the kallsyms symbol",
+            c.base, c.agreeing, c.named
+        )?;
+    }
     if t.stray_entries() > 0 {
         writeln!(
             w,

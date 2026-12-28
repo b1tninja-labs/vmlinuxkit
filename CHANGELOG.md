@@ -11,6 +11,10 @@ Added:
 
 Changed:
 
+- `DEFAULT_BASES` has nine entries, not six (its array type changed): arm64 values for v4.6 to v4.20 and v5.0 to
+  v5.3 are new, and v5.4 to v5.7 is now `0xffff800010080000`; the old entry left out `TEXT_OFFSET`.
+- `--recover` reports `image_base`, `image_base_from`, `values_agreeing` and `values_compared` when it chose the
+  base of a 32-bit ARM image.
 - `Evidence::pointer_bytes` is 0 when nothing in the image settles the width, and the new `Evidence::pointer_source`
   (`PointerSource`) says what did. A raw place-relative table reads the same with either width; before, one was
   reported (s390x 7.3.10 with base `0x100000` as 4-byte). Now the machine name of `init_uts_ns` settles it.
@@ -19,6 +23,8 @@ Changed:
 
 Fixed:
 
+- `--recover` found no exports in a raw 32-bit ARM image whose symbol table has no `_text` (Debian armhf): it placed
+  the image at `_stext`. It now takes the documented ARM base at which the export values agree with the symbols.
 - `KernelBase` no longer reports `_stext` as the link base when a table has no `_text` (Debian's armhf kernel:
   `0xc0300000`, above the image's start). It now says nothing, and `rebuild_elf` of such a raw image asks for a base
   (`NoBase`) in place of putting the image at `_stext`.
