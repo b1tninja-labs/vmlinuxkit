@@ -86,6 +86,26 @@ fn opt_bytes(o: &mut String, b: Option<&[u8]>) {
     }
 }
 
+/// The header words the image fills that decide nothing else here: `jump` and its target, the root device, the two
+/// real-mode words and the initrd ceiling.
+fn x86_boot_words(o: &mut String, x: &X86Setup<'_>) {
+    let jump = x.jump.map_or_else(
+        || "null".to_string(),
+        |[a, b]| format!("\"{a:02x}{b:02x}\""),
+    );
+    let _ = write!(
+        o,
+        ",\"jump\":{jump},\"jump_code\":{},\"header_end\":{},\"root_dev\":{},\"realmode_swtch\":{},\"start_sys_seg\":{},\"initrd_addr_max\":{}",
+        x.jump_code
+            .map_or_else(|| "null".to_string(), |b| format!("\"{}\"", hex(&b, 8))),
+        opt_hex(x.header_end().map(|v| v as u64)),
+        x.root_dev,
+        opt_hex(x.realmode_swtch.map(u64::from)),
+        opt_hex(x.start_sys_seg.map(u64::from)),
+        opt_hex(x.initrd_addr_max.map(u64::from)),
+    );
+}
+
 /// The x86 keys added after the first slice: loader, handover and `kernel_info`.
 fn x86_extra(o: &mut String, x: &X86Setup<'_>, extra: &Extra<'_>) {
     let l = x.boot_loader();
@@ -445,6 +465,7 @@ pub fn render_full(file: &str, r: &Report<'_>, data: &[u8]) -> String {
                 flag(x.xloadflags.map(|f| f.kernel_64)),
                 flag(x.xloadflags.map(|f| f.efi_handover_64))
             );
+            x86_boot_words(&mut o, x);
             x86_extra(&mut o, x, &extra);
             o.push('}');
         }

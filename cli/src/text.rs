@@ -243,6 +243,33 @@ pub fn render(file: &str, r: &Report<'_>) -> String {
     render_full(file, r, &[])
 }
 
+/// The lines for the header words that decide nothing else here.
+fn x86_boot_words(o: &mut String, x: &vmlinuxkit::X86Setup<'_>) {
+    let _ = writeln!(o, "  root device: {:#06x}", x.root_dev);
+    if let Some([a, b]) = x.jump {
+        let end = x
+            .header_end()
+            .map_or_else(String::new, |e| format!(" (header ends at {e:#x})"));
+        let _ = writeln!(o, "  jump: {a:02x} {b:02x}{end}");
+    }
+    if let Some(c) = x.jump_code {
+        let _ = writeln!(
+            o,
+            "  code at the header end: {:016x}",
+            u64::from_be_bytes(c)
+        );
+    }
+    if let Some(v) = x.realmode_swtch {
+        let _ = writeln!(o, "  real-mode switch hook: {v:#010x}");
+    }
+    if let Some(v) = x.start_sys_seg {
+        let _ = writeln!(o, "  load-low segment: {v:#06x}");
+    }
+    if let Some(v) = x.initrd_addr_max {
+        let _ = writeln!(o, "  highest initrd address: {v:#x}");
+    }
+}
+
 /// Renders a report as lines of `name: value`, omitting what the image does not say.
 #[must_use]
 pub fn render_full(file: &str, r: &Report<'_>, data: &[u8]) -> String {
@@ -289,6 +316,7 @@ pub fn render_full(file: &str, r: &Report<'_>, data: &[u8]) -> String {
             _ => "",
         };
         let _ = writeln!(o, "  video mode: {:#06x}{name}", x.vid_mode);
+        x86_boot_words(&mut o, x);
         if let Some(v) = x.version_string {
             let _ = writeln!(o, "  version: {}", clean(v));
         }
