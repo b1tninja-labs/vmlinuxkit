@@ -51,6 +51,24 @@ pub struct X86Setup<'a> {
     pub setup_sects_raw: u8,
     /// `root_flags` (0x1F2, every protocol version): non-zero mounts the root read-only. Deprecated by boot.rst.
     pub root_flags: u16,
+    /// `root_dev` (0x1FC, every protocol version): the default root device number, 0 when the build named none.
+    /// Deprecated by boot.rst in favour of `root=`.
+    pub root_dev: u16,
+    /// The two bytes of `jump` (0x200, protocol 2.00 and later): `0xEB` and a signed offset. See
+    /// [`X86Setup::header_end`].
+    pub jump: Option<[u8; 2]>,
+    /// The eight bytes of the file at [`X86Setup::header_end`], where `jump` goes, in file order: the first
+    /// instructions after the header, which `file(1)` prints beside the jump. Not a header field; `None` without a
+    /// header end or when the image stops first.
+    pub jump_code: Option<[u8; 8]>,
+    /// `realmode_swtch` (0x208, 2.00 and later), the four bytes read as one little-endian word: a hook that a
+    /// boot loader may replace.
+    pub realmode_swtch: Option<u32>,
+    /// `start_sys_seg` (0x20C, 2.00 and later): the load-low segment, `0x1000`. Obsolete.
+    pub start_sys_seg: Option<u16>,
+    /// `initrd_addr_max` (0x22C, 2.03 and later): the highest address the initial ramdisk may occupy. For an
+    /// older protocol boot.rst gives `0x37FFFFFF`; this field stays `None`, because the image does not hold it.
+    pub initrd_addr_max: Option<u32>,
     /// `vid_mode` (0x1FA, every protocol version): the video mode. boot.rst names `0xFFFF` "normal", `0xFFFE` "ext"
     /// and `0xFFFD` "ask" for the `vga=` option whose value goes here.
     pub vid_mode: u16,
@@ -111,6 +129,7 @@ impl<'a> X86Setup<'a> {
     ///
     /// [`Error::BadMagic`] without the signature, [`Error::Truncated`] when the slice ends before a field
     /// the declared protocol version requires.
+    #[allow(clippy::too_many_lines)] // one read per field of one table, grouped by protocol version
     pub fn parse(d: &'a [u8]) -> Result<Self, Error> {
         if !Self::is_present(d) {
             return Err(Error::BadMagic);
@@ -129,6 +148,12 @@ impl<'a> X86Setup<'a> {
             setup_sects_raw,
             root_flags: u16_le(d, 0x1f2)?,
             vid_mode: u16_le(d, 0x1fa)?,
+            root_dev: u16_le(d, 0x1fc)?,
+            jump: None,
+            jump_code: None,
+            realmode_swtch: None,
+            start_sys_seg: None,
+            initrd_addr_max: None,
             syssize: if at_least(0x204) {
                 Some(u32_le(d, 0x1f4)?)
             } else {
@@ -167,9 +192,17 @@ impl<'a> X86Setup<'a> {
             payload_length: None,
             version_string: None,
         };
+        if at_least(0x200) {
+            out.jump = Some([u8_at(d, 0x200)?, u8_at(d, 0x201)?]);
+            out.realmode_swtch = Some(u32_le(d, 0x208)?);
+            out.start_sys_seg = Some(u16_le(d, 0x20c)?);
+        }
         if at_least(0x202) {
             out.ext_loader_ver = Some(u8_at(d, 0x226)?);
             out.ext_loader_type = Some(u8_at(d, 0x227)?);
+        }
+        if at_least(0x203) {
+            out.initrd_addr_max = Some(u32_le(d, 0x22c)?);
         }
         if at_least(0x205) {
             out.kernel_alignment = Some(u32_le(d, 0x230)?);
@@ -197,7 +230,21 @@ impl<'a> X86Setup<'a> {
             out.kernel_info_offset = Some(u32_le(d, 0x268)?);
         }
         out.version_string = out.read_version_string(d);
+        out.jump_code = out.read_jump_code(d);
         Ok(out)
+    }
+
+    /// The file offset where the setup header ends, from `jump`: boot.rst gives the second byte as a signed offset
+    /// relative to 0x202, "used to determine the size of the header". `None` before protocol 2.00 and when the first
+    /// byte is not `0xEB`, the short jump the field is documented to hold.
+    #[must_use]
+    pub fn header_end(&self) -> Option<usize> {
+        match self.jump {
+            Some([0xeb, rel]) => {
+                0x202usize.checked_add_signed(isize::from(i8::from_ne_bytes([rel])))
+            }
+            _ => None,
+        }
     }
 
     /// The setup size in 512-byte sectors: `setup_sects`, or 4 when the field is 0.
@@ -214,6 +261,11 @@ impl<'a> X86Setup<'a> {
     #[must_use]
     pub fn protected_mode_offset(&self) -> usize {
         (self.setup_sects() as usize + 1) * 512
+    }
+
+    /// The eight bytes where `jump` goes, when the image holds them.
+    fn read_jump_code(&self, d: &[u8]) -> Option<[u8; 8]> {
+        slice(d, self.header_end()?, 8).ok()?.try_into().ok()
     }
 
     /// The version string under the documented rule: the pointer at 0x20E is non-zero and below

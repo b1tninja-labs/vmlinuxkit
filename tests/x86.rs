@@ -10,6 +10,7 @@ fn parse(img: &[u8]) -> X86Setup<'_> {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // every field and every version gate of one table
 fn x86_hdr_fields() {
     let mut img = Bz {
         loader: 0x07,
@@ -18,9 +19,19 @@ fn x86_hdr_fields() {
     .build();
     img[0x1f2..0x1f4].copy_from_slice(&0x0201u16.to_le_bytes()); // root_flags
     img[0x1fa..0x1fc].copy_from_slice(&0xfffdu16.to_le_bytes()); // vid_mode
+    img[0x1fc..0x1fe].copy_from_slice(&0x0802u16.to_le_bytes()); // root_dev
+    img[0x208..0x20c].copy_from_slice(&0x9000_0012u32.to_le_bytes()); // realmode_swtch
+    img[0x20c..0x20e].copy_from_slice(&0x1000u16.to_le_bytes()); // start_sys_seg
+    img[0x22c..0x230].copy_from_slice(&0x37ff_fffeu32.to_le_bytes()); // initrd_addr_max
     let s = parse(&img);
     assert_eq!(s.protocol, 0x020f);
     assert_eq!((s.root_flags, s.vid_mode), (0x0201, 0xfffd));
+    assert_eq!(s.root_dev, 0x0802);
+    assert_eq!(s.jump, Some([0xeb, 0x66]));
+    assert_eq!(s.header_end(), Some(0x268));
+    assert_eq!(s.realmode_swtch, Some(0x9000_0012));
+    assert_eq!(s.start_sys_seg, Some(0x1000));
+    assert_eq!(s.initrd_addr_max, Some(0x37ff_fffe));
     assert_eq!(s.setup_sects_raw, 15);
     assert_eq!(s.syssize, Some(0x0001_2345));
     assert_eq!(s.type_of_loader, 7);
@@ -38,7 +49,9 @@ fn x86_hdr_fields() {
     assert_eq!(s.kernel_info_offset, Some(0x2000));
 
     // Each field appears at the protocol version that introduced it, and not before.
-    let gates: [(u16, &str); 9] = [
+    let gates: [(u16, &str); 11] = [
+        (0x0200, "jump"),
+        (0x0203, "initrd_addr_max"),
         (0x0204, "syssize"),
         (0x0205, "alignment"),
         (0x0206, "cmdline_size"),
@@ -65,6 +78,8 @@ fn x86_hdr_fields() {
             .build(),
         ));
         let present = |s: &X86Setup<'_>| match name {
+            "jump" => s.jump.is_some() && s.realmode_swtch.is_some() && s.start_sys_seg.is_some(),
+            "initrd_addr_max" => s.initrd_addr_max.is_some(),
             "syssize" => s.syssize.is_some(),
             "alignment" => s.kernel_alignment.is_some() && s.relocatable.is_some(),
             "cmdline_size" => s.cmdline_size.is_some(),
@@ -81,6 +96,30 @@ fn x86_hdr_fields() {
         assert!(present(&at), "{name} missing at {version:#x}");
         assert!(!present(&before), "{name} present before {version:#x}");
     }
+
+    // The jump offset is signed and counts from 0x202; only the short jump 0xEB gives a header end.
+    for (bytes, end) in [
+        ([0xebu8, 0x00], Some(0x202)),
+        ([0xeb, 0x7f], Some(0x281)),
+        ([0xeb, 0x80], Some(0x182)),
+        ([0xeb, 0xff], Some(0x201)),
+        ([0xe9, 0x66], None),
+    ] {
+        let mut img = Bz::default().build();
+        img[0x200..0x202].copy_from_slice(&bytes);
+        let s = parse(&img);
+        assert_eq!((s.jump, s.header_end()), (Some(bytes), end), "{bytes:x?}");
+    }
+
+    // The eight bytes at the header end, and none when the image stops one byte short of them.
+    let mut img = Bz::default().build();
+    img[0x268..0x270].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(parse(&img).jump_code, Some([1, 2, 3, 4, 5, 6, 7, 8]));
+    assert_eq!(
+        parse(&img[..0x270]).jump_code,
+        Some([1, 2, 3, 4, 5, 6, 7, 8])
+    );
+    assert_eq!(parse(&img[..0x26f]).jump_code, None);
 
     // The signature is mandatory: both the boot flag and "HdrS".
     let mut bad = Bz::default().build();
@@ -348,6 +387,7 @@ fn x86_real_file_tool() {
         ", Extended VGA",
         ", Prompt for Videomode",
         ", Video mode ",
+        ", root_dev ",
         ", setup size ",
     ]
     .iter()
@@ -376,6 +416,24 @@ fn x86_real_file_tool() {
     };
     let shown = matches!(s.vid_mode, 1..=0x7fff | 0xfffd..=0xffff);
     assert_eq!(video, shown.then_some(s.vid_mode), "{words}");
+    // `file` prints root_dev only when it is not 0 (observed on edited copies).
+    let dev = words.split_once(", root_dev ").map(|(_, n)| {
+        let n = n.split(',').next().unwrap().trim();
+        u16::from_str_radix(n.trim_start_matches("0X"), 16).unwrap()
+    });
+    assert_eq!(dev, Some(s.root_dev).filter(|&n| n != 0), "{words}");
+    // "jump 0x268 0x8cd88ec0fc8cd239 instruction": the header end and the eight bytes there, read big-endian. When
+    // the first byte is not 0xEB `file` prints "at 0x200" instead (observed on edited copies), and for a backward jump
+    // a number that is no file offset, so only forward jumps are compared.
+    let jump = text
+        .split_once(", jump ")
+        .map(|(_, t)| t.split_once(" instruction").unwrap().0);
+    assert_eq!(jump.is_some(), s.header_end().is_some(), "{text}");
+    if let (Some(jump), Some([_, 0..=0x7f])) = (jump, s.jump) {
+        let (end, code) = jump.split_once(' ').unwrap();
+        assert_eq!(s.header_end().map(|e| e as u64), Some(num(end)), "jump");
+        assert_eq!(s.jump_code.map(u64::from_be_bytes), Some(num(code)), "jump");
+    }
     // file(1) stops reading the string at a limit of its own, so a longer string is compared by prefix.
     let ours = s.version_string.unwrap();
     assert!(ours.starts_with(v.as_bytes()), "{v}");
@@ -480,6 +538,11 @@ fn x86_real_header_reader() {
             "kernel_info_offset",
             opt(s.kernel_info_offset.map(Into::into)),
         ),
+        ("root_dev", opt(Some(s.root_dev.into()))),
+        ("jump", opt(s.jump.map(|j| u16::from_le_bytes(j).into()))),
+        ("realmode_swtch", opt(s.realmode_swtch.map(Into::into))),
+        ("start_sys_seg", opt(s.start_sys_seg.map(Into::into))),
+        ("initrd_addr_max", opt(s.initrd_addr_max.map(Into::into))),
     ];
     assert_eq!(text.lines().count(), ours.len(), "{text}");
     for (line, (name, value)) in text.lines().zip(&ours) {

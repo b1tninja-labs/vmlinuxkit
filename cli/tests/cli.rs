@@ -1124,6 +1124,12 @@ fn cli_x86_blocks() {
     b[0x1fa..0x1fc].copy_from_slice(&0xffffu16.to_le_bytes()); // vid_mode
     b[0x236..0x238].copy_from_slice(&0x0009u16.to_le_bytes()); // kernel_64 and efi_handover_64
     b[0x264..0x268].copy_from_slice(&0x1000u32.to_le_bytes());
+    b[0x1fc..0x1fe].copy_from_slice(&0x0802u16.to_le_bytes()); // root_dev
+    b[0x200..0x202].copy_from_slice(&[0xeb, 0x6a]); // jump
+    b[0x26c..0x274].copy_from_slice(&[0x8c, 0xd8, 0x8e, 0xc0, 0xfc, 0x8c, 0xd2, 0x39]); // where it goes
+    b[0x208..0x20c].copy_from_slice(&0x9000_0012u32.to_le_bytes()); // realmode_swtch
+    b[0x20c..0x20e].copy_from_slice(&0x1000u16.to_le_bytes()); // start_sys_seg
+    b[0x22c..0x230].copy_from_slice(&0x7fff_ffffu32.to_le_bytes()); // initrd_addr_max
     let f = scratch("x.img", &b);
     let out = String::from_utf8(run(&[f.to_str().unwrap()]).stdout).unwrap();
     assert!(
@@ -1138,12 +1144,24 @@ fn cli_x86_blocks() {
     );
     assert!(out.contains(r#""kernel_info":null"#), "{out}");
     assert!(out.contains(r#""root_flags":1,"vid_mode":65535"#), "{out}");
+    let want = r#""jump":"eb6a","jump_code":"8cd88ec0fc8cd239","header_end":"0x26c","root_dev":2050,"realmode_swtch":"0x90000012","start_sys_seg":"0x1000","initrd_addr_max":"0x7fffffff""#;
+    assert!(out.contains(want), "{out}");
     let out = String::from_utf8(run(&["--text", f.to_str().unwrap()]).stdout).unwrap();
     assert!(
         out.contains("root default: read-only (root_flags 0x1)"),
         "{out}"
     );
     assert!(out.contains("video mode: 0xffff (normal)"), "{out}");
+    for want in [
+        "root device: 0x0802",
+        "jump: eb 6a (header ends at 0x26c)",
+        "code at the header end: 8cd88ec0fc8cd239",
+        "real-mode switch hook: 0x90000012",
+        "load-low segment: 0x1000",
+        "highest initrd address: 0x7fffffff",
+    ] {
+        assert!(out.contains(want), "missing {want} in {out}");
+    }
     assert!(
         out.contains("boot loader: GRUB (id 0x7, version 0x0)"),
         "{out}"

@@ -12,6 +12,9 @@ Added:
   offset, size, virtual size), in JSON and `--text`.
 - Every recovered item says what was checked: the `banner` object has `evidence.checks`, and `--recover --text`
   prints the checks of the `uts` and `ikconfig` lines.
+- `X86Setup::jump`, `jump_code`, `root_dev`, `realmode_swtch`, `start_sys_seg`, `initrd_addr_max` and
+  `X86Setup::header_end`; the command-line tool shows them in JSON (`x86.jump`, `x86.jump_code`, `x86.header_end`,
+  `x86.root_dev`, `x86.realmode_swtch`, `x86.start_sys_seg`, `x86.initrd_addr_max`) and in `--text`.
 - `X86Setup::root_flags` and `X86Setup::vid_mode`, in the command-line tool as `x86.root_flags` and `x86.vid_mode` in
   JSON and as `root default` and `video mode` lines in `--text`.
 - The command-line tool reports where each image is loaded and entered: a `boot` object in JSON (`load_address`,
